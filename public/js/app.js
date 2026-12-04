@@ -1,843 +1,428 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'offline-hub.games.v1';
-  const TYPES = {
-    role: { label: '역할 배정', hint: '휴대폰을 돌려가며 각자 비밀 역할·단어 확인' },
-    cards: { label: '단어 카드', hint: '제한 시간 안에 단어 카드 넘기기' },
-    draw: { label: '랜덤 뽑기', hint: '목록에서 무작위로 하나씩 뽑기' },
-    teams: { label: '팀 나누기', hint: '참가자를 무작위로 팀 배정' }
-  };
+  /* 기본 제공 게임 (public/games/<id>/index.html) */
+  const BUILTIN = [
+    { id: 'runner', title: '큐브 러너', emoji: '🟨', description: '자동으로 달리는 큐브! 가시와 블록을 점프로 피하며 최대한 멀리 가세요.', controls: '탭 · 클릭 · 스페이스: 점프 (꾹 누르면 연속 점프)' },
+    { id: 'snake', title: '스네이크', emoji: '🐍', description: '먹이를 먹고 점점 길어지는 뱀. 벽과 몸에 부딪히지 마세요.', controls: '방향키 · WASD · 스와이프 · 화면 버튼' },
+    { id: 'breakout', title: '벽돌깨기', emoji: '🧱', description: '공을 튕겨 벽돌을 모두 깨세요. 레벨이 오를수록 어려워져요.', controls: '마우스 · 손가락 · 좌우 방향키, 탭/스페이스로 발사' },
+    { id: 'mines', title: '지뢰찾기', emoji: '💣', description: '숫자 힌트로 지뢰를 피해 모든 칸을 여세요. 초급·중급·고급.', controls: '클릭: 열기 · 우클릭/길게 누르기: 깃발' }
+  ].map((g) => ({ ...g, builtin: true, src: `/games/${g.id}/index.html` }));
 
   const app = document.getElementById('app');
-  let cleanup = null; // 현재 화면의 타이머 등을 정리하는 함수
+  let cleanup = null;
+  let pending = null; // 추가 화면에서 처리 중인 게임 파일
 
   /* ---------- 유틸 ---------- */
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const lines = (s) => String(s || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const shuffle = (arr) => {
-    const a = arr.slice();
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  };
-  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-  const uid = () => 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-
-  const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
-  const toChosung = (word) => Array.from(word).map((ch) => {
-    const c = ch.charCodeAt(0);
-    return c >= 0xac00 && c <= 0xd7a3 ? CHO[Math.floor((c - 0xac00) / 588)] : ch;
-  }).join('');
+  const uid = () => 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  const swSupported = 'serviceWorker' in navigator;
 
   function toast(msg) {
     const t = document.getElementById('toast');
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => t.classList.remove('show'), 2200);
+    toast._t = setTimeout(() => t.classList.remove('show'), 2400);
   }
 
-  // UTF-8 안전 base64url 인코딩 (공유 링크용)
-  const encodeShare = (obj) => {
-    const bytes = new TextEncoder().encode(JSON.stringify(obj));
-    let bin = '';
-    bytes.forEach((b) => { bin += String.fromCharCode(b); });
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  };
-  const decodeShare = (str) => {
-    const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
-    const bin = atob(b64 + '==='.slice((b64.length + 3) % 4));
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    return JSON.parse(new TextDecoder().decode(bytes));
-  };
-
-  function download(filename, data) {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  function downloadBlob(filename, blob) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
-  function beep() {
+  async function swReady() {
+    if (!swSupported) return false;
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.connect(g); g.connect(ctx.destination);
-      o.frequency.value = 880; g.gain.value = 0.15;
-      o.start(); o.stop(ctx.currentTime + 0.5);
-      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-    } catch (e) { /* 소리 미지원 */ }
+      await Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(rej, 8000))]);
+      return true;
+    } catch (e) { return false; }
   }
 
-  /* ---------- 저장소 ---------- */
-  const store = {
-    list() {
-      try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; } catch (e) { return []; }
-    },
-    saveAll(list) { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); },
-    save(game) {
-      const list = store.list();
-      const i = list.findIndex((g) => g.id === game.id);
-      if (i >= 0) list[i] = game; else list.unshift(game);
-      store.saveAll(list);
-    },
-    remove(id) { store.saveAll(store.list().filter((g) => g.id !== id)); }
-  };
-
-  const allGames = () => [...store.list().map((g) => ({ ...g, custom: true })), ...window.BUILTIN_GAMES];
-  const findGame = (id) => allGames().find((g) => g.id === id);
-
-  /* ---------- 게임 데이터 검증 ---------- */
-  function normalizeGame(raw) {
-    if (!raw || typeof raw !== 'object') throw new Error('게임 데이터가 올바르지 않습니다.');
-    if (!TYPES[raw.type]) throw new Error(`알 수 없는 게임 종류: ${raw.type}`);
-    const title = String(raw.title || '').trim();
-    if (!title) throw new Error('게임 이름이 없습니다.');
-    const c = raw.config || {};
-    const strList = (v) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []);
-    const g = {
-      id: uid(),
-      title: title.slice(0, 60),
-      emoji: String(raw.emoji || '🎮').slice(0, 4),
-      type: raw.type,
-      players: String(raw.players || '').slice(0, 40),
-      time: String(raw.time || '').slice(0, 40),
-      description: String(raw.description || '').slice(0, 300),
-      rules: String(raw.rules || '').slice(0, 5000),
-      config: {}
-    };
-    if (g.type === 'role') {
-      const roles = (Array.isArray(c.roles) ? c.roles : []).map((r) => ({
-        name: String(r.name || '').trim().slice(0, 30),
-        count: Math.max(0, Math.min(50, parseInt(r.count, 10) || 0)),
-        seesWord: !!r.seesWord,
-        info: String(r.info || '').slice(0, 300)
-      })).filter((r) => r.name);
-      if (!roles.length) throw new Error('역할이 최소 1개 필요합니다.');
-      g.config = { roles, words: strList(c.words), discussionSeconds: Math.max(0, parseInt(c.discussionSeconds, 10) || 0) };
-    } else if (g.type === 'cards') {
-      const words = strList(c.words);
-      if (!words.length) throw new Error('단어가 최소 1개 필요합니다.');
-      g.config = { words, seconds: Math.max(5, Math.min(3600, parseInt(c.seconds, 10) || 60)), chosung: !!c.chosung };
-    } else if (g.type === 'draw') {
-      const items = strList(c.items);
-      if (!items.length) throw new Error('뽑을 항목이 최소 1개 필요합니다.');
-      g.config = { items, unique: !!c.unique };
-    } else if (g.type === 'teams') {
-      g.config = { defaultTeams: Math.max(2, Math.min(20, parseInt(c.defaultTeams, 10) || 2)) };
-    }
-    return g;
+  async function findGame(id) {
+    return BUILTIN.find((g) => g.id === id) || await HubDB.getGame(id).catch(() => null);
   }
 
-  const exportable = (g) => {
-    const { id, custom, ...rest } = g;
-    return rest;
-  };
+  const localSrc = (g) => `/local-games/${encodeURIComponent(g.id)}/${g.entry.split('/').map(encodeURIComponent).join('/')}`;
 
   /* ---------- 라우터 ---------- */
   function route() {
     if (cleanup) { cleanup(); cleanup = null; }
+    document.body.classList.remove('playing');
     const hash = location.hash.replace(/^#/, '') || '/';
-    const [path, query] = hash.split('?');
-    const params = new URLSearchParams(query || '');
-    const parts = path.split('/').filter(Boolean);
+    const parts = hash.split('?')[0].split('/').filter(Boolean).map(decodeURIComponent);
     window.scrollTo(0, 0);
-
-    if (parts.length === 0) return renderHome();
-    if (parts[0] === 'game' && parts[1]) return renderDetail(decodeURIComponent(parts[1]));
-    if (parts[0] === 'play' && parts[1]) return renderPlay(decodeURIComponent(parts[1]));
-    if (parts[0] === 'new') return renderEditor(null, params.get('type'));
-    if (parts[0] === 'edit' && parts[1]) return renderEditor(decodeURIComponent(parts[1]));
-    if (parts[0] === 'import') return renderImport(params.get('d'));
+    if (!parts.length) return renderHome();
+    if (parts[0] === 'play' && parts[1]) return renderPlay(parts[1]);
+    if (parts[0] === 'add') return renderAdd();
+    if (parts[0] === 'manage' && parts[1]) return renderManage(parts[1]);
     renderNotFound();
   }
 
   function renderNotFound() {
-    app.innerHTML = `<div class="empty"><p>페이지를 찾을 수 없어요.</p><a class="btn" href="#/">홈으로</a></div>`;
+    app.innerHTML = `<div class="empty"><p>게임을 찾을 수 없어요.</p><a class="btn" href="#/">홈으로</a></div>`;
   }
 
   /* ---------- 홈 ---------- */
-  let homeFilter = { q: '', type: 'all' };
+  let query = '';
 
-  function renderHome() {
+  async function renderHome() {
+    const mine = await HubDB.listGames().catch(() => []);
     app.innerHTML = `
       <section class="hero">
-        <h1>함께 모여 바로 시작하는 게임</h1>
-        <p>휴대폰 하나로 진행하는 오프라인 게임 모음. 기본 게임을 플레이하거나, 우리만의 게임을 만들어 공유하세요.<br>
-        <small>한 번 접속하면 인터넷 없이도 동작합니다.</small></p>
+        <h1>인터넷 없이 혼자 즐기는 게임</h1>
+        <p>한 번 접속해 두면 비행기 안, 지하철, 와이파이 없는 곳에서도 플레이할 수 있어요.<br>
+        내가 가진 HTML 게임 파일도 추가해서 오프라인으로 즐기세요.</p>
+        <div class="status" id="status"><span class="dot"></span> 오프라인 준비 확인 중…</div>
       </section>
-      <div class="toolbar">
-        <input type="search" id="q" placeholder="게임 검색" value="${esc(homeFilter.q)}" aria-label="게임 검색">
-        <div class="chips" id="chips">
-          ${[['all', '전체'], ...Object.entries(TYPES).map(([k, v]) => [k, v.label]), ['custom', '내가 만든']]
-            .map(([k, l]) => `<button class="chip ${homeFilter.type === k ? 'active' : ''}" data-type="${k}">${l}</button>`).join('')}
-        </div>
-      </div>
-      <div class="grid" id="grid"></div>
-      <section class="card muted-card">
-        <h2>내 게임 백업</h2>
-        <p>만든 게임은 이 브라우저에만 저장됩니다. 다른 기기로 옮기려면 백업 파일을 내보내세요.</p>
-        <div class="row">
-          <button class="btn btn-ghost" id="exportAll">전체 내보내기 (.json)</button>
-          <a class="btn btn-ghost" href="#/import">파일/코드 불러오기</a>
-        </div>
-      </section>`;
+      <input type="search" id="q" class="search" placeholder="게임 검색" value="${esc(query)}" aria-label="게임 검색">
+      <h2 class="section-title">기본 게임</h2>
+      <div class="grid" id="builtin"></div>
+      <h2 class="section-title">내 게임 <small>${mine.length}개</small></h2>
+      <div class="grid" id="mine"></div>
+      <p class="muted small" id="storage"></p>`;
 
-    const grid = document.getElementById('grid');
-    const draw = () => {
-      const q = homeFilter.q.toLowerCase();
-      const list = allGames().filter((g) => {
-        if (homeFilter.type === 'custom' && !g.custom) return false;
-        if (homeFilter.type !== 'all' && homeFilter.type !== 'custom' && g.type !== homeFilter.type) return false;
-        return !q || (g.title + ' ' + g.description).toLowerCase().includes(q);
-      });
-      grid.innerHTML = list.length ? list.map((g) => `
-        <a class="game-card" href="#/game/${encodeURIComponent(g.id)}">
+    const card = (g) => `
+      <div class="game-card">
+        <a class="game-main" href="#/play/${encodeURIComponent(g.id)}">
           <div class="game-emoji">${esc(g.emoji)}</div>
           <div class="game-body">
-            <div class="game-title">${esc(g.title)} ${g.custom ? '<span class="badge">내 게임</span>' : ''}</div>
-            <div class="game-desc">${esc(g.description)}</div>
-            <div class="game-meta">
-              <span class="tag">${esc(TYPES[g.type].label)}</span>
-              ${g.players ? `<span>👤 ${esc(g.players)}</span>` : ''}
-              ${g.time ? `<span>⏱ ${esc(g.time)}</span>` : ''}
-            </div>
+            <div class="game-title">${esc(g.title)}</div>
+            <div class="game-desc">${esc(g.description || (g.builtin ? '' : `${g.fileCount}개 파일 · ${fmtSize(g.size)}`))}</div>
           </div>
-        </a>`).join('') + (homeFilter.type === 'custom' || homeFilter.type === 'all' ? `
-        <a class="game-card new-card" href="#/new"><div class="game-emoji">＋</div><div class="game-body"><div class="game-title">새 게임 만들기</div><div class="game-desc">역할·단어·뽑기 목록을 직접 입력해 나만의 게임을 만들어요.</div></div></a>` : '')
-        : `<div class="empty">조건에 맞는 게임이 없어요.</div>`;
+        </a>
+        ${g.builtin ? '' : `<a class="icon-btn" href="#/manage/${encodeURIComponent(g.id)}" title="관리" aria-label="${esc(g.title)} 관리">⋯</a>`}
+      </div>`;
+
+    const draw = () => {
+      const q = query.toLowerCase();
+      const match = (g) => !q || `${g.title} ${g.description || ''}`.toLowerCase().includes(q);
+      const b = BUILTIN.filter(match);
+      const m = mine.filter(match);
+      document.getElementById('builtin').innerHTML = b.length ? b.map(card).join('') : '<div class="empty">검색 결과가 없어요.</div>';
+      document.getElementById('mine').innerHTML = m.map(card).join('') + `
+        <a class="game-card add-card" href="#/add">
+          <div class="game-main"><div class="game-emoji">＋</div>
+          <div class="game-body"><div class="game-title">파일로 게임 추가</div>
+          <div class="game-desc">.html · .zip · 폴더를 올리면 이 기기에 저장돼 오프라인으로 플레이할 수 있어요.</div></div></div>
+        </a>`;
     };
     draw();
+    document.getElementById('q').addEventListener('input', (e) => { query = e.target.value; draw(); });
 
-    document.getElementById('q').addEventListener('input', (e) => { homeFilter.q = e.target.value; draw(); });
-    document.getElementById('chips').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-type]');
-      if (!b) return;
-      homeFilter.type = b.dataset.type;
-      document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === b));
-      draw();
-    });
-    document.getElementById('exportAll').addEventListener('click', () => {
-      const list = store.list();
-      if (!list.length) return toast('내보낼 게임이 없어요. 먼저 게임을 만들어 보세요.');
-      download('offline-games-backup.json', { version: 1, games: list.map(exportable) });
-    });
-  }
-
-  /* ---------- 상세 ---------- */
-  function renderDetail(id) {
-    const g = findGame(id);
-    if (!g) return renderNotFound();
-    const c = g.config;
-    let preview = '';
-    if (g.type === 'role') {
-      preview = `<h3>역할</h3><ul class="list">${c.roles.map((r) => `<li><b>${esc(r.name)}</b> · ${r.count ? r.count + '명' : '나머지 전원'}${r.seesWord ? ' · 제시어 확인' : ''}<br><small>${esc(r.info)}</small></li>`).join('')}</ul>
-        ${c.words.length ? `<p class="muted">제시어 ${c.words.length}개 등록됨</p>` : ''}`;
-    } else if (g.type === 'cards') {
-      preview = `<p class="muted">단어 ${c.words.length}개 · 제한 시간 ${fmtTime(c.seconds)}${c.chosung ? ' · 초성 모드' : ''}</p>`;
-    } else if (g.type === 'draw') {
-      preview = `<p class="muted">항목 ${c.items.length}개 · ${c.unique ? '중복 없이 뽑기' : '중복 허용'}</p>`;
+    // 오프라인 준비 상태
+    const status = document.getElementById('status');
+    if (!swSupported) {
+      status.className = 'status warn';
+      status.innerHTML = '<span class="dot"></span> 이 브라우저는 오프라인 모드를 지원하지 않아요';
+    } else {
+      swReady().then((ok) => {
+        status.className = ok ? 'status ok' : 'status warn';
+        status.innerHTML = ok
+          ? '<span class="dot"></span> 오프라인 플레이 준비 완료'
+          : '<span class="dot"></span> 오프라인 준비 중… 잠시 후 새로고침해 주세요';
+      });
     }
-
-    app.innerHTML = `
-      <a href="#/" class="back">← 목록</a>
-      <article class="card detail">
-        <div class="detail-head">
-          <div class="game-emoji big">${esc(g.emoji)}</div>
-          <div>
-            <h1>${esc(g.title)}</h1>
-            <div class="game-meta">
-              <span class="tag">${esc(TYPES[g.type].label)}</span>
-              ${g.players ? `<span>👤 ${esc(g.players)}</span>` : ''}
-              ${g.time ? `<span>⏱ ${esc(g.time)}</span>` : ''}
-            </div>
-          </div>
-        </div>
-        <p>${esc(g.description)}</p>
-        ${g.rules ? `<h3>규칙</h3><div class="rules">${esc(g.rules)}</div>` : ''}
-        ${preview}
-        <div class="row">
-          <a class="btn btn-big" href="#/play/${encodeURIComponent(g.id)}">▶ 플레이</a>
-        </div>
-        <div class="row">
-          ${g.custom
-            ? `<a class="btn btn-ghost" href="#/edit/${encodeURIComponent(g.id)}">수정</a>`
-            : `<button class="btn btn-ghost" id="copy">복사해서 수정</button>`}
-          <button class="btn btn-ghost" id="share">공유 링크 복사</button>
-          <button class="btn btn-ghost" id="export">파일로 내보내기</button>
-          ${g.custom ? `<button class="btn btn-danger" id="del">삭제</button>` : ''}
-        </div>
-      </article>`;
-
-    const copyBtn = document.getElementById('copy');
-    if (copyBtn) copyBtn.onclick = () => {
-      const copy = normalizeGame({ ...exportable(g), title: g.title + ' (내 버전)' });
-      store.save(copy);
-      location.hash = `#/edit/${encodeURIComponent(copy.id)}`;
-    };
-    document.getElementById('share').onclick = async () => {
-      const url = `${location.origin}${location.pathname}#/import?d=${encodeShare(exportable(g))}`;
-      try {
-        if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) {
-          await navigator.share({ title: g.title, url });
-        } else {
-          await navigator.clipboard.writeText(url);
-          toast('공유 링크를 복사했어요!');
-        }
-      } catch (e) {
-        window.prompt('아래 링크를 복사하세요', url);
-      }
-    };
-    document.getElementById('export').onclick = () => download(`${g.title}.json`, exportable(g));
-    const del = document.getElementById('del');
-    if (del) del.onclick = () => {
-      if (!confirm(`'${g.title}' 게임을 삭제할까요?`)) return;
-      store.remove(g.id);
-      toast('삭제했어요.');
-      location.hash = '#/';
-    };
+    if (navigator.storage && navigator.storage.estimate) {
+      navigator.storage.estimate().then(({ usage, quota }) => {
+        const el = document.getElementById('storage');
+        if (el && quota) el.textContent = `저장 공간 사용: ${fmtSize(usage || 0)} / 약 ${fmtSize(quota)}`;
+      });
+    }
   }
 
   /* ---------- 플레이 ---------- */
-  function renderPlay(id) {
-    const g = findGame(id);
+  async function renderPlay(id) {
+    const g = await findGame(id);
     if (!g) return renderNotFound();
+    document.body.classList.add('playing');
     app.innerHTML = `
-      <div class="play-head">
-        <a href="#/game/${encodeURIComponent(g.id)}" class="back">← ${esc(g.title)}</a>
-        <button class="btn btn-small btn-ghost" id="rulesBtn">규칙</button>
-      </div>
-      <div id="rulesBox" class="card rules" hidden>${esc(g.rules || g.description)}</div>
-      <section id="stage" class="stage"></section>`;
-    document.getElementById('rulesBtn').onclick = () => {
-      const b = document.getElementById('rulesBox');
-      b.hidden = !b.hidden;
-    };
-    const stage = document.getElementById('stage');
-    ({ role: playRole, cards: playCards, draw: playDraw, teams: playTeams })[g.type](g, stage);
-  }
-
-  // 공용 카운트다운 타이머
-  function startTimer(seconds, onTick, onEnd) {
-    let left = seconds;
-    let paused = false;
-    onTick(left);
-    const iv = setInterval(() => {
-      if (paused) return;
-      left -= 1;
-      onTick(left);
-      if (left <= 0) { clearInterval(iv); onEnd(); }
-    }, 1000);
-    const ctl = {
-      stop: () => clearInterval(iv),
-      toggle: () => { paused = !paused; return paused; },
-      get left() { return left; }
-    };
-    cleanup = ctl.stop;
-    return ctl;
-  }
-
-  /* 역할 배정 엔진 */
-  function playRole(g, stage) {
-    const { roles, words } = g.config;
-    const fixed = roles.reduce((s, r) => s + r.count, 0);
-    const hasFill = roles.some((r) => r.count === 0);
-    const minPlayers = Math.max(fixed + (hasFill ? 1 : 0), hasFill ? 3 : 1);
-    const saved = parseInt(sessionStorage.getItem('players:' + g.id), 10);
-
-    stage.innerHTML = `
-      <div class="card center">
-        <h2>몇 명이 플레이하나요?</h2>
-        <div class="stepper">
-          <button class="btn btn-round" data-d="-1">−</button>
-          <input type="number" id="n" min="${minPlayers}" max="50" value="${Math.max(minPlayers, saved || minPlayers + 2)}">
-          <button class="btn btn-round" data-d="1">＋</button>
+      <div class="player" id="player">
+        <div class="player-bar">
+          <a href="#/" class="btn btn-small btn-ghost">← 목록</a>
+          <div class="player-title">${esc(g.emoji)} ${esc(g.title)}</div>
+          <button class="btn btn-small btn-ghost" id="reload" title="처음부터">↻</button>
+          <button class="btn btn-small" id="full">⛶ 전체화면</button>
         </div>
-        <p class="muted">최소 ${minPlayers}명${words.length ? ` · 제시어 ${words.length}개 중 무작위` : ''}</p>
-        <button class="btn btn-big" id="go">역할 나눠주기</button>
+        ${g.controls ? `<div class="controls-hint">${esc(g.controls)}</div>` : ''}
+        <div class="frame-wrap"><iframe id="frame" title="${esc(g.title)}" allow="fullscreen; autoplay; gamepad" allowfullscreen></iframe>
+          <div class="frame-msg" id="frameMsg">불러오는 중…</div></div>
       </div>`;
-    const n = document.getElementById('n');
-    stage.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => {
-      n.value = Math.max(minPlayers, Math.min(50, (parseInt(n.value, 10) || minPlayers) + parseInt(b.dataset.d, 10)));
-    });
-    document.getElementById('go').onclick = () => {
-      const count = parseInt(n.value, 10);
-      if (!(count >= minPlayers)) return toast(`최소 ${minPlayers}명이 필요해요.`);
-      if (!hasFill && count !== fixed) return toast(`이 게임은 정확히 ${fixed}명이 필요해요.`);
-      sessionStorage.setItem('players:' + g.id, count);
-      const deck = [];
-      roles.forEach((r) => { for (let i = 0; i < r.count; i++) deck.push(r); });
-      const fill = roles.find((r) => r.count === 0);
-      while (deck.length < count) deck.push(fill);
-      let word = null;
-      let category = null;
-      if (words.length) {
-        const w = pick(words);
-        const idx = w.indexOf(':');
-        if (idx > 0) { category = w.slice(0, idx).trim(); word = w.slice(idx + 1).trim(); } else word = w;
-      }
-      revealLoop(g, stage, shuffle(deck), word, category);
-    };
-  }
 
-  function revealLoop(g, stage, deck, word, category) {
-    let i = 0;
-    const next = () => {
-      if (i >= deck.length) return roleDone(g, stage, deck, word, category);
-      stage.innerHTML = `
-        <div class="card center pass">
-          <div class="progress-dots">${deck.map((_, k) => `<span class="${k < i ? 'done' : k === i ? 'now' : ''}"></span>`).join('')}</div>
-          <h2>${i + 1}번 플레이어</h2>
-          <p>휴대폰을 받고, 다른 사람이 보지 않게 확인하세요.</p>
-          <button class="btn btn-big" id="see">내 역할 보기</button>
-        </div>`;
-      document.getElementById('see').onclick = () => {
-        const r = deck[i];
-        stage.innerHTML = `
-          <div class="card center secret">
-            <p class="muted">${i + 1}번 플레이어의 역할</p>
-            <div class="role-name">${esc(r.name)}</div>
-            ${category ? `<p class="category">카테고리: <b>${esc(category)}</b></p>` : ''}
-            ${word && r.seesWord ? `<div class="secret-word">${esc(word)}</div>` : ''}
-            <p>${esc(r.info)}</p>
-            <button class="btn btn-big" id="ok">확인 완료 · 화면 가리기</button>
-          </div>`;
-        document.getElementById('ok').onclick = () => { i += 1; next(); };
-      };
-    };
-    next();
-  }
+    const frame = document.getElementById('frame');
+    const msg = document.getElementById('frameMsg');
+    let blobUrl = null;
+    frame.addEventListener('load', () => { msg.hidden = true; try { frame.contentWindow.focus(); } catch (e) { /* 무시 */ } });
 
-  function roleDone(g, stage, deck, word, category) {
-    const secs = g.config.discussionSeconds || 0;
-    stage.innerHTML = `
-      <div class="card center">
-        <h2>모두 확인했어요! 🎉</h2>
-        <p>이제 게임을 시작하세요.</p>
-        ${secs ? `
-          <div class="timer" id="timer">${fmtTime(secs)}</div>
-          <div class="row center-row">
-            <button class="btn" id="tStart">토론 타이머 시작</button>
-            <button class="btn btn-ghost" id="tPause" hidden>일시정지</button>
-          </div>` : ''}
-        <div class="row center-row">
-          <button class="btn btn-ghost" id="reveal">결과 공개</button>
-          <button class="btn btn-ghost" id="again">다시 하기</button>
-        </div>
-        <div id="result"></div>
-      </div>`;
-    if (secs) {
-      let t = null;
-      const el = document.getElementById('timer');
-      const pauseBtn = document.getElementById('tPause');
-      document.getElementById('tStart').onclick = (e) => {
-        if (t) t.stop();
-        e.target.textContent = '다시 시작';
-        pauseBtn.hidden = false;
-        pauseBtn.textContent = '일시정지';
-        el.classList.remove('ended');
-        t = startTimer(secs, (left) => { el.textContent = fmtTime(left); el.classList.toggle('warn', left <= 10); },
-          () => { el.classList.add('ended'); el.textContent = '시간 종료!'; beep(); });
-      };
-      pauseBtn.onclick = () => { if (t) pauseBtn.textContent = t.toggle() ? '계속' : '일시정지'; };
-    }
-    document.getElementById('reveal').onclick = () => {
-      if (!confirm('모든 플레이어의 역할을 공개할까요?')) return;
-      document.getElementById('result').innerHTML = `
-        ${word ? `<p class="secret-word small">제시어: ${esc(word)}${category ? ` (${esc(category)})` : ''}</p>` : ''}
-        <ol class="list reveal-list">${deck.map((r) => `<li><b>${esc(r.name)}</b></li>`).join('')}</ol>`;
-    };
-    document.getElementById('again').onclick = () => playRole(g, stage);
-  }
-
-  /* 단어 카드 엔진 */
-  function playCards(g, stage) {
-    const { words, chosung } = g.config;
-    let deck = shuffle(words);
-    let pos = 0;
-    const rounds = [];
-
-    const setup = () => {
-      if (cleanup) { cleanup(); cleanup = null; }
-      stage.innerHTML = `
-        <div class="card center">
-          <h2>${rounds.length ? `${rounds.length + 1}라운드 준비` : '준비되셨나요?'}</h2>
-          <label class="inline">제한 시간(초) <input type="number" id="sec" min="5" max="3600" value="${g.config.seconds}"></label>
-          <p class="muted">남은 카드 ${deck.length - pos}장</p>
-          <button class="btn btn-big" id="start">시작!</button>
-          ${rounds.length ? `<h3>점수판</h3><ol class="list">${rounds.map((r, k) => `<li>${k + 1}라운드: <b>${r.correct.length}점</b> <small>(패스 ${r.passed.length})</small></li>`).join('')}</ol>` : ''}
-        </div>`;
-      document.getElementById('start').onclick = () => {
-        const sec = Math.max(5, parseInt(document.getElementById('sec').value, 10) || g.config.seconds);
-        if (pos >= deck.length) { deck = shuffle(words); pos = 0; toast('카드를 모두 사용해서 다시 섞었어요.'); }
-        countdown(() => run(sec));
-      };
-    };
-
-    const countdown = (done) => {
-      let n = 3;
-      stage.innerHTML = `<div class="card center"><div class="countdown" id="cd">3</div></div>`;
-      const iv = setInterval(() => {
-        n -= 1;
-        if (n <= 0) { clearInterval(iv); done(); return; }
-        document.getElementById('cd').textContent = n;
-      }, 800);
-      cleanup = () => clearInterval(iv);
-    };
-
-    const run = (sec) => {
-      const round = { correct: [], passed: [] };
-      rounds.push(round);
-      stage.innerHTML = `
-        <div class="card center cards-play">
-          <div class="cards-top"><span id="score">0점</span><span class="timer small" id="timer">${fmtTime(sec)}</span></div>
-          <div class="bar"><div id="bar"></div></div>
-          <div class="word-card" id="word"></div>
-          ${chosung ? `<button class="btn btn-ghost" id="show">정답 보기</button><div class="answer" id="answer"></div>` : ''}
-          <div class="row center-row big-buttons">
-            <button class="btn btn-pass" id="pass">패스</button>
-            <button class="btn btn-ok" id="ok">정답 ✓</button>
-          </div>
-          <button class="btn btn-small btn-ghost" id="stop">라운드 종료</button>
-        </div>`;
-      const wordEl = document.getElementById('word');
-      const show = () => {
-        if (pos >= deck.length) return finish();
-        const w = deck[pos];
-        wordEl.textContent = chosung ? toChosung(w) : w;
-        wordEl.classList.remove('pop'); void wordEl.offsetWidth; wordEl.classList.add('pop');
-        if (chosung) document.getElementById('answer').textContent = '';
-      };
-      const finish = () => {
-        t.stop();
-        beep();
-        stage.innerHTML = `
-          <div class="card center">
-            <h2>라운드 종료!</h2>
-            <div class="timer">${round.correct.length}점</div>
-            ${round.correct.length ? `<p>✓ ${round.correct.map(esc).join(', ')}</p>` : ''}
-            ${round.passed.length ? `<p class="muted">패스: ${round.passed.map(esc).join(', ')}</p>` : ''}
-            <button class="btn btn-big" id="next">다음 라운드</button>
-          </div>`;
-        document.getElementById('next').onclick = setup;
-      };
-      const t = startTimer(sec, (left) => {
-        document.getElementById('timer').textContent = fmtTime(left);
-        document.getElementById('bar').style.width = `${(left / sec) * 100}%`;
-        document.getElementById('timer').classList.toggle('warn', left <= 10);
-      }, finish);
-      document.getElementById('ok').onclick = () => {
-        round.correct.push(deck[pos]); pos += 1;
-        document.getElementById('score').textContent = `${round.correct.length}점`;
-        show();
-      };
-      document.getElementById('pass').onclick = () => { round.passed.push(deck[pos]); pos += 1; show(); };
-      document.getElementById('stop').onclick = finish;
-      if (chosung) document.getElementById('show').onclick = () => { document.getElementById('answer').textContent = deck[pos] || ''; };
-      show();
-    };
-    setup();
-  }
-
-  /* 랜덤 뽑기 엔진 */
-  function playDraw(g, stage) {
-    const { items, unique } = g.config;
-    let pool = shuffle(items);
-    const history = [];
-    stage.innerHTML = `
-      <div class="card center">
-        <div class="draw-result" id="res">?</div>
-        <button class="btn btn-big" id="draw">뽑기</button>
-        <p class="muted" id="left"></p>
-        <button class="btn btn-small btn-ghost" id="reset">처음부터</button>
-        <ol class="list history" id="hist" reversed></ol>
-      </div>`;
-    const res = document.getElementById('res');
-    const btn = document.getElementById('draw');
-    const update = () => {
-      document.getElementById('left').textContent = unique ? `남은 항목 ${pool.length}/${items.length}` : `항목 ${items.length}개 (중복 허용)`;
-      document.getElementById('hist').innerHTML = history.slice().reverse().map((h) => `<li>${esc(h)}</li>`).join('');
-    };
-    let rolling = null;
-    btn.onclick = () => {
-      if (rolling) return;
-      if (unique && !pool.length) return toast('모두 뽑았어요! [처음부터]를 눌러 주세요.');
-      btn.disabled = true;
-      let k = 0;
-      rolling = setInterval(() => {
-        res.textContent = pick(items);
-        res.classList.add('rolling');
-        if (++k >= 12) {
-          clearInterval(rolling); rolling = null;
-          const v = unique ? pool.pop() : pick(items);
-          res.textContent = v;
-          res.classList.remove('rolling');
-          res.classList.remove('pop'); void res.offsetWidth; res.classList.add('pop');
-          history.push(v);
-          btn.disabled = false;
-          update();
-        }
-      }, 60);
-    };
-    cleanup = () => { if (rolling) clearInterval(rolling); };
-    document.getElementById('reset').onclick = () => {
-      pool = shuffle(items); history.length = 0; res.textContent = '?'; update();
-    };
-    update();
-  }
-
-  /* 팀 나누기 엔진 */
-  function playTeams(g, stage) {
-    const savedNames = localStorage.getItem('offline-hub.teamNames') || '';
-    stage.innerHTML = `
-      <div class="card">
-        <label>참가자 (한 줄에 한 명, 또는 인원수 숫자만)
-          <textarea id="names" rows="8" placeholder="김철수&#10;이영희&#10;박민수&#10;...">${esc(savedNames)}</textarea>
-        </label>
-        <div class="row">
-          <label class="inline">팀 수 <input type="number" id="teams" min="2" max="20" value="${g.config.defaultTeams}"></label>
-          <button class="btn btn-big" id="split">팀 나누기</button>
-        </div>
-        <div id="out" class="teams-grid"></div>
-      </div>`;
-    document.getElementById('split').onclick = () => {
-      const raw = document.getElementById('names').value;
-      localStorage.setItem('offline-hub.teamNames', raw);
-      let names = lines(raw);
-      if (names.length === 1 && /^\d+$/.test(names[0])) {
-        names = Array.from({ length: Math.min(200, parseInt(names[0], 10)) }, (_, k) => `${k + 1}번`);
-      }
-      const k = Math.max(2, Math.min(20, parseInt(document.getElementById('teams').value, 10) || 2));
-      if (names.length < k) return toast(`참가자가 팀 수(${k})보다 많아야 해요.`);
-      const teams = Array.from({ length: k }, () => []);
-      shuffle(names).forEach((n, i) => teams[i % k].push(n));
-      document.getElementById('out').innerHTML = teams.map((t, i) => `
-        <div class="team team-${i % 6}"><h3>${i + 1}팀 <small>(${t.length}명)</small></h3><ul>${t.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>`).join('');
-    };
-  }
-
-  /* ---------- 에디터 ---------- */
-  function renderEditor(id, presetType) {
-    let g;
-    if (id) {
-      g = store.list().find((x) => x.id === id);
-      if (!g) return renderNotFound();
+    if (g.builtin) {
+      frame.src = g.src;
+    } else if (await swReady()) {
+      frame.src = localSrc(g);
     } else {
-      const type = TYPES[presetType] ? presetType : 'role';
-      g = { id: null, title: '', emoji: '🎮', type, players: '', time: '', description: '', rules: '', config: defaultConfig(type) };
+      // 서비스 워커를 쓸 수 없으면 HTML 한 파일짜리 게임만 직접 실행
+      const files = await HubDB.getFiles(g.id);
+      if (files.length === 1) {
+        blobUrl = URL.createObjectURL(new Blob([files[0].blob], { type: 'text/html' }));
+        frame.src = blobUrl;
+      } else {
+        msg.textContent = '이 브라우저에서는 여러 파일로 된 게임을 실행할 수 없어요. 최신 Chrome/Safari/Edge를 사용하거나, 페이지를 새로고침해 주세요.';
+        return;
+      }
     }
 
-    app.innerHTML = `
-      <a href="${id ? `#/game/${encodeURIComponent(id)}` : '#/'}" class="back">← 돌아가기</a>
-      <form class="card editor" id="form" novalidate>
-        <h1>${id ? '게임 수정' : '새 게임 만들기'}</h1>
-        <fieldset>
-          <legend>게임 종류</legend>
-          <div class="type-pick">
-            ${Object.entries(TYPES).map(([k, v]) => `
-              <label class="type-opt"><input type="radio" name="type" value="${k}" ${g.type === k ? 'checked' : ''}>
-                <span><b>${v.label}</b><small>${v.hint}</small></span></label>`).join('')}
-          </div>
-        </fieldset>
-        <div class="grid2">
-          <label>이름 <input name="title" required maxlength="60" value="${esc(g.title)}" placeholder="예: 우리 반 라이어 게임"></label>
-          <label>아이콘(이모지) <input name="emoji" maxlength="4" value="${esc(g.emoji)}"></label>
-          <label>인원 <input name="players" maxlength="40" value="${esc(g.players)}" placeholder="예: 4~8명"></label>
-          <label>소요 시간 <input name="time" maxlength="40" value="${esc(g.time)}" placeholder="예: 10분"></label>
-        </div>
-        <label>한 줄 소개 <input name="description" maxlength="300" value="${esc(g.description)}"></label>
-        <label>규칙 설명 <textarea name="rules" rows="5" placeholder="진행 방법을 적어 주세요">${esc(g.rules)}</textarea></label>
-        <div id="cfg"></div>
-        <div class="row">
-          <button class="btn btn-big" type="submit">저장</button>
-          <a class="btn btn-ghost" href="${id ? `#/game/${encodeURIComponent(id)}` : '#/'}">취소</a>
-        </div>
-      </form>`;
-
-    const form = document.getElementById('form');
-    const cfgBox = document.getElementById('cfg');
-    const configs = { [g.type]: g.config };
-
-    const drawCfg = (type) => {
-      const c = configs[type] || (configs[type] = defaultConfig(type));
-      if (type === 'role') {
-        cfgBox.innerHTML = `
-          <h3>역할 설정</h3>
-          <p class="muted">인원을 <b>0</b>으로 두면 "나머지 전원"이 그 역할을 받습니다. (최대 1개 권장)</p>
-          <div id="roles"></div>
-          <button type="button" class="btn btn-small btn-ghost" id="addRole">＋ 역할 추가</button>
-          <label>제시어 목록 <small>(선택 · 한 줄에 하나 · "카테고리: 단어" 형식이면 카테고리는 모두에게 공개)</small>
-            <textarea name="words" rows="6" placeholder="음식: 김치찌개&#10;동물: 기린">${esc(c.words.join('\n'))}</textarea></label>
-          <label class="inline">토론 타이머(초, 0=없음) <input type="number" name="discussionSeconds" min="0" value="${c.discussionSeconds}"></label>`;
-        const rolesEl = document.getElementById('roles');
-        const addRow = (r) => {
-          const row = document.createElement('div');
-          row.className = 'role-row';
-          row.innerHTML = `
-            <input class="r-name" placeholder="역할 이름" maxlength="30" value="${esc(r.name)}">
-            <input class="r-count" type="number" min="0" max="50" value="${r.count}" title="인원 (0=나머지 전원)">
-            <label class="check"><input type="checkbox" class="r-word" ${r.seesWord ? 'checked' : ''}> 제시어 봄</label>
-            <input class="r-info" placeholder="역할 설명" maxlength="300" value="${esc(r.info)}">
-            <button type="button" class="btn btn-small btn-danger r-del" aria-label="삭제">✕</button>`;
-          row.querySelector('.r-del').onclick = () => row.remove();
-          rolesEl.appendChild(row);
-        };
-        c.roles.forEach(addRow);
-        document.getElementById('addRole').onclick = () => addRow({ name: '', count: 1, seesWord: false, info: '' });
-      } else if (type === 'cards') {
-        cfgBox.innerHTML = `
-          <h3>단어 카드 설정</h3>
-          <label>단어 목록 <small>(한 줄에 하나)</small><textarea name="words" rows="8">${esc(c.words.join('\n'))}</textarea></label>
-          <div class="row">
-            <label class="inline">제한 시간(초) <input type="number" name="seconds" min="5" value="${c.seconds}"></label>
-            <label class="check"><input type="checkbox" name="chosung" ${c.chosung ? 'checked' : ''}> 초성 모드</label>
-          </div>`;
-      } else if (type === 'draw') {
-        cfgBox.innerHTML = `
-          <h3>뽑기 설정</h3>
-          <label>항목 목록 <small>(한 줄에 하나)</small><textarea name="items" rows="8">${esc(c.items.join('\n'))}</textarea></label>
-          <label class="check"><input type="checkbox" name="unique" ${c.unique ? 'checked' : ''}> 한 번 뽑힌 항목은 다시 나오지 않기</label>`;
-      } else {
-        cfgBox.innerHTML = `
-          <h3>팀 나누기 설정</h3>
-          <label class="inline">기본 팀 수 <input type="number" name="defaultTeams" min="2" max="20" value="${c.defaultTeams}"></label>`;
-      }
+    document.getElementById('reload').onclick = () => { msg.hidden = false; frame.src = frame.src; };
+    const player = document.getElementById('player');
+    const fullBtn = document.getElementById('full');
+    const setFull = (on) => {
+      player.classList.toggle('immersive', on);
+      fullBtn.textContent = on ? '✕ 닫기' : '⛶ 전체화면';
     };
-
-    const readCfg = (type) => {
-      const f = form.elements;
-      if (type === 'role') {
-        return {
-          roles: Array.from(cfgBox.querySelectorAll('.role-row')).map((row) => ({
-            name: row.querySelector('.r-name').value,
-            count: row.querySelector('.r-count').value,
-            seesWord: row.querySelector('.r-word').checked,
-            info: row.querySelector('.r-info').value
-          })),
-          words: lines(f.words.value),
-          discussionSeconds: f.discussionSeconds.value
-        };
-      }
-      if (type === 'cards') return { words: lines(f.words.value), seconds: f.seconds.value, chosung: f.chosung.checked };
-      if (type === 'draw') return { items: lines(f.items.value), unique: f.unique.checked };
-      return { defaultTeams: f.defaultTeams.value };
+    fullBtn.onclick = async () => {
+      const on = !player.classList.contains('immersive');
+      if (on && player.requestFullscreen) { try { await player.requestFullscreen(); } catch (e) { /* iOS 등 미지원 */ } }
+      if (!on && document.fullscreenElement) { try { await document.exitFullscreen(); } catch (e) { /* 무시 */ } }
+      setFull(on);
+      try { frame.contentWindow.focus(); } catch (e) { /* 무시 */ }
     };
-
-    let current = g.type;
-    drawCfg(current);
-    form.querySelectorAll('input[name=type]').forEach((r) => r.onchange = () => {
-      try { configs[current] = normalizeGame({ title: 'x', type: current, config: readCfg(current) }).config; } catch (e) { /* 미완성 입력은 버림 */ }
-      current = r.value;
-      drawCfg(current);
-    });
-
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      const f = form.elements;
-      try {
-        const ng = normalizeGame({
-          title: f.title.value, emoji: f.emoji.value, type: current,
-          players: f.players.value, time: f.time.value,
-          description: f.description.value, rules: f.rules.value,
-          config: readCfg(current)
-        });
-        if (ng.type === 'role') {
-          const fills = ng.config.roles.filter((r) => r.count === 0).length;
-          if (fills > 1) throw new Error('"나머지 전원"(인원 0) 역할은 하나만 둘 수 있어요.');
-        }
-        if (id) ng.id = id;
-        store.save(ng);
-        toast('저장했어요!');
-        location.hash = `#/game/${encodeURIComponent(ng.id)}`;
-      } catch (err) {
-        toast(err.message);
-      }
+    const onFs = () => { if (!document.fullscreenElement) setFull(false); };
+    document.addEventListener('fullscreenchange', onFs);
+    cleanup = () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
   }
 
-  function defaultConfig(type) {
-    if (type === 'role') return { roles: [{ name: '술래', count: 1, seesWord: false, info: '' }, { name: '참가자', count: 0, seesWord: true, info: '' }], words: [], discussionSeconds: 120 };
-    if (type === 'cards') return { words: [], seconds: 60, chosung: false };
-    if (type === 'draw') return { items: [], unique: true };
-    return { defaultTeams: 2 };
+  /* ---------- 파일 처리 ---------- */
+  const IGNORE = /(^|\/)(__MACOSX|\.git)(\/|$)|(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$/i;
+
+  function normalizeFiles(list) {
+    let files = list
+      .map((f) => ({ ...f, path: f.path.replace(/\\/g, '/').replace(/^(\.\/|\/)+/, '') }))
+      .filter((f) => f.path && !IGNORE.test(f.path));
+    if (!files.length) throw new Error('파일이 비어 있어요.');
+    // 모든 파일이 같은 최상위 폴더 안에 있으면 그 폴더를 벗겨냄
+    while (files.every((f) => f.path.includes('/')) && new Set(files.map((f) => f.path.split('/')[0])).size === 1 &&
+           !files.some((f) => /^index\.html?$/i.test(f.path))) {
+      files = files.map((f) => ({ ...f, path: f.path.slice(f.path.indexOf('/') + 1) }));
+    }
+    const htmls = files.filter((f) => /\.html?$/i.test(f.path)).map((f) => f.path)
+      .sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length);
+    if (!htmls.length) throw new Error('HTML 파일이 없어요. 게임의 시작 파일(index.html)이 들어 있어야 해요.');
+    const entry = htmls.find((p) => /(^|\/)index\.html?$/i.test(p) && !p.includes('/')) ||
+                  htmls.find((p) => /(^|\/)index\.html?$/i.test(p)) || htmls[0];
+    return { files, entry, htmls };
   }
 
-  /* ---------- 불러오기 ---------- */
-  function renderImport(shared) {
+  async function readTitle(file) {
+    try {
+      const text = await file.blob.text();
+      const m = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+      return m ? m[1].trim().slice(0, 60) : '';
+    } catch (e) { return ''; }
+  }
+
+  async function processInput(fileList) {
+    const arr = Array.from(fileList);
+    if (!arr.length) return null;
+    let raw;
+    let baseName;
+    if (arr.length === 1 && /\.zip$/i.test(arr[0].name)) {
+      baseName = arr[0].name.replace(/\.zip$/i, '');
+      const entries = await MiniZip.unzip(arr[0]);
+      raw = entries.map((e) => ({ path: e.path, blob: new Blob([e.bytes], { type: HubDB.mimeOf(e.path) }) }));
+    } else {
+      if (arr.some((f) => /\.zip$/i.test(f.name))) throw new Error('ZIP 파일은 하나씩 올려 주세요.');
+      raw = arr.map((f) => ({ path: f.webkitRelativePath || f.relPath || f.name, blob: f.type ? f : new Blob([f], { type: HubDB.mimeOf(f.name) }) }));
+      const first = raw[0].path.split('/');
+      baseName = first.length > 1 ? first[0] : arr[0].name.replace(/\.[^.]+$/, '');
+    }
+    const { files, entry, htmls } = normalizeFiles(raw);
+    const entryFile = files.find((f) => f.path === entry);
+    const title = (await readTitle(entryFile)) || baseName || '내 게임';
+    const size = files.reduce((s, f) => s + f.blob.size, 0);
+    return { files, entry, htmls, title, size };
+  }
+
+  // 드래그한 폴더 안의 파일까지 모두 읽기
+  async function filesFromDrop(dt) {
+    const items = Array.from(dt.items || []).filter((i) => i.kind === 'file');
+    const entries = items.map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (!entries.length || entries.every((e) => e.isFile)) return Array.from(dt.files);
+    const out = [];
+    const walk = async (entry, prefix) => {
+      if (entry.isFile) {
+        const f = await new Promise((res, rej) => entry.file(res, rej));
+        f.relPath = prefix + f.name;
+        out.push(f);
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        let batch;
+        do {
+          batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+          for (const e of batch) await walk(e, prefix + entry.name + '/');
+        } while (batch.length);
+      }
+    };
+    for (const e of entries) await walk(e, '');
+    return out;
+  }
+
+  /* ---------- 게임 추가 ---------- */
+  function renderAdd() {
+    pending = null;
     app.innerHTML = `
       <a href="#/" class="back">← 목록</a>
       <div class="card">
-        <h1>게임 불러오기</h1>
-        <div id="sharedBox"></div>
-        <h3>파일에서 불러오기</h3>
-        <p class="muted">내보내기 한 .json 파일(게임 1개 또는 전체 백업)을 선택하세요.</p>
-        <input type="file" id="file" accept=".json,application/json">
-        <h3>JSON 붙여넣기</h3>
-        <textarea id="json" rows="8" placeholder='{"title": "...", "type": "draw", "config": {"items": ["..."]}}'></textarea>
-        <div class="row"><button class="btn" id="paste">불러오기</button></div>
+        <h1>파일로 게임 추가</h1>
+        <p class="muted">브라우저에서 실행되는 HTML 게임을 이 기기에 저장해요. 저장한 게임은 인터넷 없이도 플레이할 수 있어요.</p>
+        <label class="drop" id="drop">
+          <input type="file" id="fileInput" accept=".html,.htm,.zip,application/zip,text/html" hidden>
+          <div class="drop-icon">📦</div>
+          <b>여기로 파일을 끌어오거나 눌러서 선택</b>
+          <span class="muted">.html 파일 하나 · 게임이 담긴 .zip · 게임 폴더</span>
+        </label>
+        <div class="row center-row">
+          <button class="btn btn-ghost" id="pickFolder">📁 폴더 선택</button>
+          <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
+        </div>
+        <div id="result"></div>
         <details>
-          <summary>JSON 형식 안내</summary>
-          <pre class="code">${esc(JSON.stringify({
-            title: '우리 반 벌칙 뽑기', emoji: '🎯', type: 'draw', players: '자유', time: '자유',
-            description: '진 사람이 뽑아요', rules: '버튼을 눌러 벌칙을 뽑습니다.',
-            config: { items: ['노래 한 소절', '애교'], unique: false }
-          }, null, 2))}</pre>
-          <p class="muted">type: role(역할 배정) · cards(단어 카드) · draw(랜덤 뽑기) · teams(팀 나누기)</p>
+          <summary>어떤 게임을 추가할 수 있나요?</summary>
+          <ul class="list">
+            <li>브라우저에서 실행되는 <b>HTML5 게임</b> (HTML/JS/CSS, 이미지·소리 포함)</li>
+            <li>Scratch(TurboWarp 패키저), Construct, GDevelop, Godot(웹 내보내기), Phaser 등으로 <b>웹용으로 내보낸</b> 게임</li>
+            <li>zip 안에 <code>index.html</code>이 있으면 자동으로 시작 파일로 잡아요.</li>
+            <li>게임 안의 파일 경로는 <code>img/a.png</code>처럼 <b>상대 경로</b>여야 해요. (<code>/img/a.png</code>처럼 /로 시작하면 안 돼요)</li>
+            <li>인터넷에서 리소스를 받아오는 게임은 오프라인에서 제대로 동작하지 않을 수 있어요.</li>
+            <li>.exe, .apk 같은 설치형 게임은 브라우저에서 실행할 수 없어요.</li>
+          </ul>
         </details>
       </div>`;
 
-    const importData = (data) => {
-      const raw = Array.isArray(data) ? data : Array.isArray(data?.games) ? data.games : [data];
-      const ok = [];
-      const errors = [];
-      raw.forEach((r, i) => {
-        try { ok.push(normalizeGame(r)); } catch (e) { errors.push(`${i + 1}번: ${e.message}`); }
-      });
-      ok.slice().reverse().forEach(store.save);
-      if (errors.length) alert(`일부 게임을 불러오지 못했어요.\n${errors.join('\n')}`);
-      if (ok.length) {
-        toast(`${ok.length}개 게임을 불러왔어요!`);
-        location.hash = ok.length === 1 ? `#/game/${encodeURIComponent(ok[0].id)}` : '#/';
-      }
-    };
-
-    if (shared) {
-      const box = document.getElementById('sharedBox');
+    const result = document.getElementById('result');
+    const handle = async (fileList) => {
+      result.innerHTML = '<p class="muted">파일을 읽는 중…</p>';
       try {
-        const data = decodeShare(shared);
-        const g = normalizeGame(data);
-        box.innerHTML = `
-          <div class="shared">
-            <div class="game-emoji">${esc(g.emoji)}</div>
-            <div><b>${esc(g.title)}</b><br><small>${esc(TYPES[g.type].label)} · ${esc(g.description)}</small></div>
-            <button class="btn" id="addShared">내 게임에 추가</button>
-          </div>`;
-        document.getElementById('addShared').onclick = () => importData(data);
+        pending = await processInput(fileList);
+        if (!pending) { result.innerHTML = ''; return; }
+        showForm();
       } catch (e) {
-        box.innerHTML = `<p class="error">공유 링크가 손상되었어요: ${esc(e.message)}</p>`;
+        pending = null;
+        result.innerHTML = `<p class="error">⚠️ ${esc(e.message)}</p>`;
       }
-    }
-
-    document.getElementById('file').onchange = (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try { importData(JSON.parse(reader.result)); } catch (err) { toast('JSON 파일을 읽을 수 없어요.'); }
-      };
-      reader.readAsText(file);
     };
-    document.getElementById('paste').onclick = () => {
-      try { importData(JSON.parse(document.getElementById('json').value)); } catch (err) { toast('JSON 형식이 올바르지 않아요.'); }
+
+    const showForm = () => {
+      const p = pending;
+      result.innerHTML = `
+        <form class="add-form" id="addForm">
+          <p class="ok-text">✓ ${p.files.length}개 파일 · ${fmtSize(p.size)}</p>
+          <div class="grid2">
+            <label>게임 이름 <input name="title" maxlength="60" required value="${esc(p.title)}"></label>
+            <label>아이콘(이모지) <input name="emoji" maxlength="4" value="🎮"></label>
+          </div>
+          <label>설명 (선택) <input name="description" maxlength="200" placeholder="예: 내가 만든 점프 게임"></label>
+          ${p.htmls.length > 1 ? `<label>시작 파일 <select name="entry">${p.htmls.map((h) => `<option ${h === p.entry ? 'selected' : ''}>${esc(h)}</option>`).join('')}</select></label>` : ''}
+          <div class="row"><button class="btn btn-big" type="submit">저장하고 플레이</button></div>
+        </form>`;
+      document.getElementById('addForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target.elements;
+        const btn = e.target.querySelector('button[type=submit]');
+        btn.disabled = true; btn.textContent = '저장 중…';
+        const meta = {
+          id: uid(),
+          title: f.title.value.trim() || p.title,
+          emoji: f.emoji.value.trim() || '🎮',
+          description: f.description.value.trim(),
+          entry: f.entry ? f.entry.value : p.entry,
+          size: p.size,
+          fileCount: p.files.length,
+          addedAt: Date.now()
+        };
+        try {
+          await HubDB.addGame(meta, p.files);
+          if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+          pending = null;
+          toast('게임을 저장했어요!');
+          location.hash = `#/play/${encodeURIComponent(meta.id)}`;
+        } catch (err) {
+          btn.disabled = false; btn.textContent = '저장하고 플레이';
+          toast(err && err.name === 'QuotaExceededError' ? '저장 공간이 부족해요.' : `저장 실패: ${err && err.message}`);
+        }
+      };
+    };
+
+    document.getElementById('fileInput').onchange = (e) => handle(e.target.files);
+    document.getElementById('folderInput').onchange = (e) => handle(e.target.files);
+    document.getElementById('pickFolder').onclick = () => document.getElementById('folderInput').click();
+    const drop = document.getElementById('drop');
+    ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, () => drop.classList.remove('over')));
+    drop.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      handle(await filesFromDrop(e.dataTransfer));
+    });
+  }
+
+  /* ---------- 내 게임 관리 ---------- */
+  async function renderManage(id) {
+    const g = await HubDB.getGame(id).catch(() => null);
+    if (!g) return renderNotFound();
+    const files = await HubDB.getFiles(id);
+    const htmls = files.map((f) => f.path).filter((p) => /\.html?$/i.test(p));
+    app.innerHTML = `
+      <a href="#/" class="back">← 목록</a>
+      <div class="card">
+        <h1>${esc(g.emoji)} ${esc(g.title)}</h1>
+        <p class="muted">${g.fileCount}개 파일 · ${fmtSize(g.size)} · ${new Date(g.addedAt).toLocaleDateString('ko-KR')} 추가</p>
+        <div class="row"><a class="btn btn-big" href="#/play/${encodeURIComponent(g.id)}">▶ 플레이</a></div>
+        <form id="editForm">
+          <div class="grid2">
+            <label>게임 이름 <input name="title" maxlength="60" value="${esc(g.title)}"></label>
+            <label>아이콘(이모지) <input name="emoji" maxlength="4" value="${esc(g.emoji)}"></label>
+          </div>
+          <label>설명 <input name="description" maxlength="200" value="${esc(g.description)}"></label>
+          ${htmls.length > 1 ? `<label>시작 파일 <select name="entry">${htmls.map((h) => `<option ${h === g.entry ? 'selected' : ''}>${esc(h)}</option>`).join('')}</select></label>` : ''}
+          <div class="row"><button class="btn" type="submit">변경 저장</button></div>
+        </form>
+        <h3>백업 · 삭제</h3>
+        <p class="muted">게임은 이 브라우저에만 저장돼요. 다른 기기로 옮기려면 ZIP으로 내보낸 뒤 그 기기에서 다시 추가하세요.</p>
+        <div class="row">
+          <button class="btn btn-ghost" id="export">ZIP으로 내보내기</button>
+          <button class="btn btn-danger" id="del">삭제</button>
+        </div>
+      </div>`;
+
+    document.getElementById('editForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target.elements;
+      await HubDB.updateGame({
+        ...g,
+        title: f.title.value.trim() || g.title,
+        emoji: f.emoji.value.trim() || '🎮',
+        description: f.description.value.trim(),
+        entry: f.entry ? f.entry.value : g.entry
+      });
+      toast('저장했어요.');
+      renderManage(id);
+    };
+    document.getElementById('export').onclick = async () => {
+      const blob = await MiniZip.zip(files);
+      downloadBlob(`${g.title.replace(/[\\/:*?"<>|]/g, '_')}.zip`, blob);
+    };
+    document.getElementById('del').onclick = async () => {
+      if (!confirm(`'${g.title}' 게임을 이 기기에서 삭제할까요?`)) return;
+      await HubDB.deleteGame(id);
+      toast('삭제했어요.');
+      location.hash = '#/';
     };
   }
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>오프라인 게임 허브</title>
-  <meta name="description" content="모여서 함께하는 오프라인 게임을 불러오고, 만들고, 바로 플레이하는 허브">
+  <meta name="description" content="인터넷 없이 혼자 즐기는 오프라인 게임 허브. 내 HTML 게임 파일도 추가해서 오프라인으로 플레이">
   <meta name="theme-color" content="#4f46e5">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -14,13 +14,13 @@
   <header class="topbar">
     <a href="#/" class="brand"><span class="brand-icon">🎲</span> 오프라인 게임 허브</a>
     <nav class="topnav">
-      <a href="#/new" class="btn btn-small">＋ 만들기</a>
-      <a href="#/import" class="btn btn-small btn-ghost">불러오기</a>
+      <a href="#/add" class="btn btn-small">＋ 게임 추가</a>
     </nav>
   </header>
   <main id="app" class="container"></main>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/js/games.js"></script>
+  <script src="/js/db.js"></script>
+  <script src="/js/zip.js"></script>
   <script src="/js/app.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
