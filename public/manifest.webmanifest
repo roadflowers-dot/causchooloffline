@@ -1,0 +1,14 @@
+{
+  "name": "오프라인 게임 허브",
+  "short_name": "게임허브",
+  "description": "모여서 함께하는 오프라인 게임을 불러오고, 만들고, 바로 플레이하는 허브",
+  "lang": "ko",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f7fb",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
