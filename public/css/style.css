@@ -186,6 +186,21 @@ code { background: var(--bg); padding: .05rem .35rem; border-radius: 5px; font-s
 .spin { display: inline-block; animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 안내 팝업 */
+.guide-buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.2rem; }
+.guide-buttons .btn { flex: 1 1 200px; }
+.modal { width: min(560px, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); border: 0; border-radius: var(--radius); padding: 1.1rem 1.25rem 1.3rem; background: var(--card); color: var(--text); box-shadow: 0 20px 50px rgba(0,0,0,.3); }
+.modal::backdrop { background: rgba(15, 18, 30, .55); }
+.modal-head { display: flex; align-items: flex-start; justify-content: flex-end; gap: .5rem; }
+.modal-title { margin: .6rem 0 .2rem; font-size: 1.2rem; }
+.modal-links { display: flex; flex-wrap: wrap; gap: .4rem; justify-content: flex-end; flex: 1; }
+.modal-links .btn { font-size: .82rem; }
+.modal-close { border: 0; background: var(--bg); color: var(--muted); width: 32px; height: 32px; border-radius: 50%; font-size: 1rem; cursor: pointer; flex: none; }
+.modal-close:hover { color: var(--text); }
+.steps { padding-left: 1.4rem; margin: .4rem 0 0; }
+.steps li { margin: .55rem 0; padding-left: .2rem; }
+.steps li::marker { font-weight: 800; color: var(--primary); }
+
 @media (max-width: 480px) {
   .brand-text { display: none; }
   .hero h1 { font-size: 1.4rem; }

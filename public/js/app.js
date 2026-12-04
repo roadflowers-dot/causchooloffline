@@ -385,9 +385,17 @@
           <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
         </div>
         <div id="result"></div>
-        <details>
-          <summary>어떤 게임을 추가할 수 있나요?</summary>
-          <ul class="list">
+        <div class="guide-buttons">
+          <button type="button" class="btn btn-ghost" data-open="guideTypes">❓ 어떤 게임을 추가할 수 있나요?</button>
+          <button type="button" class="btn btn-ghost" data-open="guideScratch">🐱 스크래치에서 올리는 법</button>
+        </div>
+      </div>
+      <dialog class="modal" id="guideTypes">
+        <div class="modal-head">
+          <button type="button" class="modal-close" aria-label="닫기">✕</button>
+        </div>
+        <h2 class="modal-title">어떤 게임을 추가할 수 있나요?</h2>
+        <ul class="list">
             <li>브라우저에서 실행되는 <b>HTML5 게임</b> (HTML/JS/CSS, 이미지·소리 포함)</li>
             <li>Scratch(TurboWarp 패키저), Construct, GDevelop, Godot(웹 내보내기), Phaser 등으로 <b>웹용으로 내보낸</b> 게임</li>
             <li>zip 안에 <code>index.html</code>이 있으면 자동으로 시작 파일로 잡아요.</li>
@@ -395,8 +403,31 @@
             <li>인터넷에서 리소스를 받아오는 게임은 오프라인에서 제대로 동작하지 않을 수 있어요.</li>
             <li>.exe, .apk 같은 설치형 게임은 브라우저에서 실행할 수 없어요.</li>
           </ul>
-        </details>
-      </div>`;
+      </dialog>
+      <dialog class="modal" id="guideScratch">
+        <div class="modal-head">
+          <div class="modal-links">
+            <a class="btn btn-small" href="https://scratch.mit.edu/" target="_blank" rel="noopener">스크래치 바로가기 ↗</a>
+            <a class="btn btn-small" href="https://packager.turbowarp.org/" target="_blank" rel="noopener">TurboWarp Packager 바로가기 ↗</a>
+          </div>
+          <button type="button" class="modal-close" aria-label="닫기">✕</button>
+        </div>
+        <h2 class="modal-title">🐱 스크래치에서 올리는 법</h2>
+        <ol class="steps">
+          <li>스크래치에 로그인하여 접속합니다.</li>
+          <li>원하는 작품을 리믹스하고 기기에 저장합니다. <small>(파일 → 컴퓨터에 저장하기 → <code>.sb3</code> 파일)</small></li>
+          <li>TurboWarp Packager 를 통해 <code>.sb3</code> 파일을 <code>.html</code> 형식으로 변환합니다.</li>
+          <li>변환된 <code>.html</code> 파일을 이 화면에서 올리면 오프라인으로 플레이할 수 있어요.</li>
+        </ol>
+      </dialog>`;
+
+    app.querySelectorAll('[data-open]').forEach((btn) => {
+      btn.onclick = () => document.getElementById(btn.dataset.open).showModal();
+    });
+    app.querySelectorAll('dialog.modal').forEach((dlg) => {
+      dlg.querySelector('.modal-close').onclick = () => dlg.close();
+      dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // 바깥 누르면 닫기
+    });
 
     const result = document.getElementById('result');
     const handle = async (fileList) => {
