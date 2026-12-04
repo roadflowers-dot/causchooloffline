@@ -4,10 +4,11 @@
 // 사이트 파일을 바꿔 다시 배포할 때는 VERSION 을 올려 주세요.
 importScripts('/js/db.js');
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = `offline-hub-${VERSION}`;
 const ASSETS = [
-  '/', '/index.html', '/css/style.css', '/js/app.js', '/js/db.js', '/js/zip.js',
+  '/', '/index.html', '/css/style.css', '/js/app.js', '/js/db.js', '/js/zip.js', '/js/sync.js',
+  '/vendor/firebase/firebase-app.js', '/vendor/firebase/firebase-auth.js', '/vendor/firebase/firebase-firestore-lite.js',
   '/manifest.webmanifest', '/icon.svg',
   '/games/runner/index.html', '/games/snake/index.html', '/games/breakout/index.html', '/games/mines/index.html'
 ];

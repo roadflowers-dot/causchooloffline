@@ -11,6 +11,94 @@
 
   const app = document.getElementById('app');
   let cleanup = null;
+  let currentView = '';
+
+  /* ---------- 로그인 / 동기화 (js/sync.js, 실패해도 허브는 정상 동작) ---------- */
+  let Sync = null;
+  let sync = { ready: false, user: null, phase: 'idle', dataVersion: 0 };
+  import('/js/sync.js').then((m) => {
+    Sync = m;
+    m.subscribe((s) => {
+      const prev = sync;
+      sync = s;
+      renderAuth();
+      if (currentView === 'home' && s.dataVersion !== prev.dataVersion) renderHome();
+      else updateSyncLine();
+    });
+  }).catch((e) => { console.warn('동기화 기능을 불러오지 못했어요', e); updateSyncLine(); });
+
+  function renderAuth() {
+    const slot = document.getElementById('authSlot');
+    if (!slot) return;
+    if (!Sync || !sync.ready) { slot.innerHTML = ''; return; }
+    if (!sync.user) {
+      slot.innerHTML = '<button class="btn btn-small btn-ghost" id="loginBtn">☁️ 로그인</button>';
+      document.getElementById('loginBtn').onclick = login;
+      return;
+    }
+    const u = sync.user;
+    const initial = esc((u.name || u.email || '?').trim().charAt(0).toUpperCase());
+    slot.innerHTML = `
+      <div class="account">
+        <button class="avatar" id="avatarBtn" aria-label="계정 메뉴">${u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer">` : initial}</button>
+        <div class="account-menu" id="accountMenu" hidden>
+          <div class="account-who"><b>${esc(u.name || '내 계정')}</b><small>${esc(u.email)}</small></div>
+          <button class="menu-item" id="syncNow">🔄 지금 동기화</button>
+          <button class="menu-item" id="logoutBtn">로그아웃</button>
+        </div>
+      </div>`;
+    const menu = document.getElementById('accountMenu');
+    document.getElementById('avatarBtn').onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+    document.getElementById('syncNow').onclick = () => { menu.hidden = true; if (!navigator.onLine) return toast('인터넷에 연결되면 동기화할 수 있어요.'); Sync.syncAll(); };
+    document.getElementById('logoutBtn').onclick = async () => {
+      menu.hidden = true;
+      await Sync.signOut();
+      toast('로그아웃했어요. 이 기기에 받은 게임은 그대로 남아 있어요.');
+    };
+  }
+  document.addEventListener('click', () => { const m = document.getElementById('accountMenu'); if (m) m.hidden = true; });
+
+  async function login() {
+    if (!navigator.onLine) return toast('로그인하려면 인터넷 연결이 필요해요.');
+    try { await Sync.signIn(); } catch (e) { toast(e.message); }
+  }
+
+  function updateSyncLine() {
+    const el = document.getElementById('syncLine');
+    if (!el) return;
+    let html = '';
+    if (!Sync) {
+      html = navigator.onLine ? '' : '📴 오프라인 상태예요. 이 기기에 저장된 게임은 계속 플레이할 수 있어요.';
+    } else if (!sync.ready) {
+      html = '';
+    } else if (!sync.user) {
+      html = '☁️ 로그인하면 내가 추가한 게임을 다른 기기에서도 오프라인으로 플레이할 수 있어요. <button class="link-btn" id="lineLogin">구글로 로그인</button>';
+    } else if (!navigator.onLine) {
+      html = '📴 오프라인 · 인터넷에 연결되면 자동으로 동기화해요.';
+    } else if (sync.phase === 'sync') {
+      html = `<span class="spin">🔄</span> ${esc(sync.message)}${sync.total ? ` (${sync.done}/${sync.total})` : ''}`;
+    } else if (sync.phase === 'error') {
+      html = `⚠️ 동기화 실패: ${esc(sync.message)} <button class="link-btn" id="lineRetry">다시 시도</button>`;
+    } else {
+      html = `☁️ <b>${esc(sync.user.email)}</b> 계정과 동기화됨${sync.message ? ` · ${esc(sync.message)}` : ''}`;
+    }
+    el.innerHTML = html;
+    el.hidden = !html;
+    const lb = document.getElementById('lineLogin');
+    if (lb) lb.onclick = login;
+    const rb = document.getElementById('lineRetry');
+    if (rb) rb.onclick = () => Sync.syncAll();
+  }
+  addEventListener('online', updateSyncLine);
+  addEventListener('offline', updateSyncLine);
+
+  function cloudBadge(g) {
+    if (g.builtin) return '';
+    if (g.cloud === 'synced') return '<span class="badge cloud" title="클라우드에 저장됨 · 로그인한 모든 기기에서 플레이 가능">☁️</span>';
+    if (g.cloud === 'too-big') return '<span class="badge local" title="용량이 커서 이 기기에만 저장됨">📱 이 기기만</span>';
+    if (sync.user && (!g.owner || g.owner === sync.user.uid)) return '<span class="badge local" title="동기화 대기 중">⏳</span>';
+    return '<span class="badge local" title="이 기기에만 저장됨">📱</span>';
+  }
   let pending = null; // 추가 화면에서 처리 중인 게임 파일
 
   /* ---------- 유틸 ---------- */
@@ -58,6 +146,7 @@
     const hash = location.hash.replace(/^#/, '') || '/';
     const parts = hash.split('?')[0].split('/').filter(Boolean).map(decodeURIComponent);
     window.scrollTo(0, 0);
+    currentView = parts[0] || 'home';
     if (!parts.length) return renderHome();
     if (parts[0] === 'play' && parts[1]) return renderPlay(parts[1]);
     if (parts[0] === 'add') return renderAdd();
@@ -85,6 +174,7 @@
       <h2 class="section-title">기본 게임</h2>
       <div class="grid" id="builtin"></div>
       <h2 class="section-title">내 게임 <small>${mine.length}개</small></h2>
+      <div class="sync-line" id="syncLine" hidden></div>
       <div class="grid" id="mine"></div>
       <p class="muted small" id="storage"></p>`;
 
@@ -93,7 +183,7 @@
         <a class="game-main" href="#/play/${encodeURIComponent(g.id)}">
           <div class="game-emoji">${esc(g.emoji)}</div>
           <div class="game-body">
-            <div class="game-title">${esc(g.title)}</div>
+            <div class="game-title">${esc(g.title)} ${cloudBadge(g)}</div>
             <div class="game-desc">${esc(g.description || (g.builtin ? '' : `${g.fileCount}개 파일 · ${fmtSize(g.size)}`))}</div>
           </div>
         </a>
@@ -114,7 +204,9 @@
         </a>`;
     };
     draw();
+    updateSyncLine();
     document.getElementById('q').addEventListener('input', (e) => { query = e.target.value; draw(); });
+    if (Sync && sync.user && sync.phase !== 'sync' && Date.now() - (sync.lastSync || 0) > 60000) Sync.syncAll();
 
     // 오프라인 준비 상태
     const status = document.getElementById('status');
@@ -329,6 +421,9 @@
             <label>아이콘(이모지) <input name="emoji" maxlength="4" value="🎮"></label>
           </div>
           <label>설명 (선택) <input name="description" maxlength="200" placeholder="예: 내가 만든 점프 게임"></label>
+          <p class="muted small">${sync.user
+            ? `☁️ 로그인되어 있어 저장 후 클라우드에도 올라가요. 다른 기기에서 같은 계정으로 로그인하면 내려받아 오프라인으로 플레이할 수 있어요.${p.size > (Sync ? Sync.MAX_BYTES : 0) * 2.5 ? ' (용량이 커서 이 기기에만 저장될 수 있어요. 압축 후 약 22MB까지 올라가요.)' : ''}`
+            : '📱 이 기기에만 저장돼요. 로그인하면 다른 기기에서도 플레이할 수 있어요.'}</p>
           ${p.htmls.length > 1 ? `<label>시작 파일 <select name="entry">${p.htmls.map((h) => `<option ${h === p.entry ? 'selected' : ''}>${esc(h)}</option>`).join('')}</select></label>` : ''}
           <div class="row"><button class="btn btn-big" type="submit">저장하고 플레이</button></div>
         </form>`;
@@ -345,13 +440,15 @@
           entry: f.entry ? f.entry.value : p.entry,
           size: p.size,
           fileCount: p.files.length,
-          addedAt: Date.now()
+          addedAt: Date.now(),
+          updatedAt: Date.now()
         };
         try {
           await HubDB.addGame(meta, p.files);
           if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
           pending = null;
           toast('게임을 저장했어요!');
+          if (Sync && sync.user) Sync.syncAll();
           location.hash = `#/play/${encodeURIComponent(meta.id)}`;
         } catch (err) {
           btn.disabled = false; btn.textContent = '저장하고 플레이';
@@ -383,6 +480,11 @@
       <div class="card">
         <h1>${esc(g.emoji)} ${esc(g.title)}</h1>
         <p class="muted">${g.fileCount}개 파일 · ${fmtSize(g.size)} · ${new Date(g.addedAt).toLocaleDateString('ko-KR')} 추가</p>
+        <p class="cloud-status">${g.cloud === 'synced'
+          ? '☁️ 클라우드에 저장됨 · 같은 계정으로 로그인한 모든 기기에서 플레이할 수 있어요.'
+          : g.cloud === 'too-big'
+            ? '📱 용량이 커서(압축 후 약 22MB 초과) 이 기기에만 저장돼 있어요. 다른 기기로는 ZIP으로 내보내 옮겨 주세요.'
+            : sync.user ? '⏳ 다음 동기화 때 클라우드에 올라가요.' : '📱 이 기기에만 저장돼 있어요. 로그인하면 클라우드에 올라가요.'}</p>
         <div class="row"><a class="btn btn-big" href="#/play/${encodeURIComponent(g.id)}">▶ 플레이</a></div>
         <form id="editForm">
           <div class="grid2">
@@ -394,7 +496,7 @@
           <div class="row"><button class="btn" type="submit">변경 저장</button></div>
         </form>
         <h3>백업 · 삭제</h3>
-        <p class="muted">게임은 이 브라우저에만 저장돼요. 다른 기기로 옮기려면 ZIP으로 내보낸 뒤 그 기기에서 다시 추가하세요.</p>
+        <p class="muted">${g.cloud === 'synced' ? '삭제하면 클라우드와 모든 기기에서 지워져요.' : '로그인 없이 다른 기기로 옮기려면 ZIP으로 내보낸 뒤 그 기기에서 다시 추가하세요.'}</p>
         <div class="row">
           <button class="btn btn-ghost" id="export">ZIP으로 내보내기</button>
           <button class="btn btn-danger" id="del">삭제</button>
@@ -404,13 +506,14 @@
     document.getElementById('editForm').onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target.elements;
-      await HubDB.updateGame({
+      const next = {
         ...g,
         title: f.title.value.trim() || g.title,
         emoji: f.emoji.value.trim() || '🎮',
         description: f.description.value.trim(),
         entry: f.entry ? f.entry.value : g.entry
-      });
+      };
+      if (Sync) await Sync.saveMeta(next); else await HubDB.updateGame({ ...next, updatedAt: Date.now() });
       toast('저장했어요.');
       renderManage(id);
     };
@@ -419,8 +522,13 @@
       downloadBlob(`${g.title.replace(/[\\/:*?"<>|]/g, '_')}.zip`, blob);
     };
     document.getElementById('del').onclick = async () => {
-      if (!confirm(`'${g.title}' 게임을 이 기기에서 삭제할까요?`)) return;
-      await HubDB.deleteGame(id);
+      const everywhere = g.cloud === 'synced';
+      if (!confirm(`'${g.title}' 게임을 ${everywhere ? '모든 기기와 클라우드에서' : '이 기기에서'} 삭제할까요?`)) return;
+      try {
+        if (Sync) await Sync.removeGame(g);
+        else if (everywhere) throw new Error('인터넷에 연결된 상태에서 삭제해 주세요.');
+        else await HubDB.deleteGame(id);
+      } catch (e) { return toast(e.message); }
       toast('삭제했어요.');
       location.hash = '#/';
     };

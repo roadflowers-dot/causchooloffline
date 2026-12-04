@@ -1,0 +1,37 @@
+rules_version = '2';
+
+// 각 사용자는 자기 게임(users/{자기 uid}/...)만 읽고 쓸 수 있습니다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    match /users/{uid}/games/{gameId} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && gameId.size() <= 40
+        && request.resource.data.keys().hasOnly([
+             'title', 'emoji', 'description', 'entry', 'size', 'fileCount', 'addedAt', 'updatedAt',
+             'chunkCount', 'packedSize', 'compression', 'manifest'])
+        && request.resource.data.title is string && request.resource.data.title.size() <= 60
+        && request.resource.data.emoji is string && request.resource.data.emoji.size() <= 8
+        && request.resource.data.description is string && request.resource.data.description.size() <= 200
+        && request.resource.data.entry is string && request.resource.data.entry.size() <= 500
+        && request.resource.data.chunkCount is int && request.resource.data.chunkCount <= 25
+        && request.resource.data.packedSize is int && request.resource.data.packedSize <= 22500000
+        && request.resource.data.manifest is list && request.resource.data.manifest.size() <= 3000;
+
+      // 게임 파일 조각 (압축 후 900KB 단위, 게임당 최대 25개)
+      match /chunks/{chunkId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && chunkId.matches('^[0-9]{1,2}$') && int(chunkId) < 25
+          && request.resource.data.keys().hasOnly(['data'])
+          && request.resource.data.data is bytes
+          && request.resource.data.data.size() <= 900000;
+      }
+    }
+  }
+}

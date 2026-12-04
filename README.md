@@ -20,6 +20,12 @@
   - zip 안의 `index.html`을 자동으로 시작 파일로 인식 (여러 HTML이면 선택 가능)
   - 이미지·소리·JS·CSS·wasm 등 여러 파일로 된 게임 지원, 윈도우 한글 파일명 zip 지원
   - 게임별 이름/아이콘 수정, **ZIP으로 내보내기**(다른 기기로 옮기기), 삭제
+- **기기 간 동기화 (구글 로그인)**: 로그인하면 추가한 게임이 Firestore에 올라가고, 다른 기기에서 같은 계정으로
+  로그인하면 자동으로 내려받아 그 기기에서도 오프라인 플레이 가능. 이름 변경·삭제도 모든 기기에 반영.
+  - 게임 파일 전체를 gzip 압축해 900KB 조각으로 나눠 `users/{uid}/games/{id}/chunks/{n}`에 저장 (무료 요금제용, Cloud Storage 미사용)
+  - 게임 하나당 압축 후 약 22MB까지. 더 큰 게임은 "📱 이 기기만"으로 표시되고 그 기기에만 저장
+  - 보안 규칙(`firestore.rules`): 각 사용자는 자기 게임만 읽고 쓸 수 있음
+  - 무료(Spark) Firestore 한도: 전체 저장 1GiB(모든 사용자 합계), 하루 읽기 5만·쓰기 2만 회
 - **PWA**: 홈 화면에 추가, 전체화면 플레이, 최고 기록은 기기에 저장
 - 서버·DB 없이 동작 → Firebase **무료(Spark) 요금제의 Hosting만** 사용
 
@@ -35,10 +41,13 @@ public/
   js/app.js              # 화면(홈·플레이·추가·관리)과 파일 처리
   js/db.js               # IndexedDB 저장소 (페이지와 서비스 워커가 공유)
   js/zip.js              # ZIP 읽기/쓰기 (외부 라이브러리 없음)
+  js/sync.js             # 구글 로그인 + Firestore 동기화
+  vendor/firebase/       # Firebase JS SDK (오프라인 캐시를 위해 사이트에 포함)
   sw.js                  # 오프라인 캐시 + 내 게임 파일 제공 (배포 시 VERSION 올리기)
   games/<id>/index.html  # 기본 게임 (새 게임을 넣으면 app.js의 BUILTIN, sw.js의 ASSETS에도 추가)
   manifest.webmanifest, icon.svg
 firebase.json, .firebaserc
+firestore.rules          # Firestore 보안 규칙 (배포 시 함께 올라감)
 ```
 
 빌드 과정이 없는 순수 HTML/CSS/JS 입니다.
@@ -58,10 +67,16 @@ cd public && python3 -m http.server 8000
 npx firebase-tools login
 ```
 
-3. 배포
+3. Firebase 콘솔에서 **Authentication → Google 로그인 사용 설정**, **Firestore Database 생성**(위치 asia-northeast3)
+
+4. 배포 (사이트 + Firestore 보안 규칙)
 
 ```bash
-npx firebase-tools deploy --only hosting
+npx firebase-tools deploy --only hosting,firestore
 ```
+
+### 로컬에서 동기화 테스트 (에뮬레이터)
+
+`http://localhost:<포트>/?emulator` 로 열면 Auth(9099)·Firestore(8080) 에뮬레이터에 연결됩니다.
 
 `.firebaserc`에 기본 프로젝트가 `causchooloffline`으로 지정되어 있어 위 명령만으로 https://causchooloffline.web.app 에 배포됩니다.
