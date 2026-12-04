@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>오목</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #2b2118; color: #fbefdc; font-family: system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  .wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 8px 18px; }
+  .bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  button, select { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 8px 12px; background: #4a3a2a; color: #fbefdc; cursor: pointer; touch-action: manipulation; }
+  button.active { background: #e0a44a; color: #2b2118; }
+  .score { display: flex; gap: 16px; font-size: 15px; opacity: .9; }
+  canvas { display: block; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.4); touch-action: manipulation; cursor: pointer; }
+  .msg { min-height: 26px; font-weight: 800; font-size: 17px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar" id="levels"><button data-l="0">쉬움</button><button data-l="1">보통</button><button data-l="2">어려움</button></div>
+  <div class="score" id="score"></div>
+  <canvas id="c"></canvas>
+  <div class="msg" id="msg"></div>
+  <div class="bar">
+    <button id="black">⚫ 흑(먼저)으로 새 게임</button>
+    <button id="white">⚪ 백(나중)으로 새 게임</button>
+    <button id="undo">↶ 무르기</button>
+  </div>
+</div>
+<script>
+(() => {
+  const N = 15;
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const msg = document.getElementById('msg'), scoreEl = document.getElementById('score');
+  const DIRS = [[0, 1], [1, 0], [1, 1], [1, -1]];
+  const W = [0, 3, 20, 200, 3000, 1e7]; // 5칸 창 안의 내 돌 수에 따른 점수
+  let level = +(localStorage.getItem('omok-level') ?? 1);
+  let board, me, ai, turn, moves, over, winLine, thinking = false;
+  let cell = 30, pad = 20, size = 0;
+  const rec = JSON.parse(localStorage.getItem('omok-record') || '{"w":0,"l":0,"d":0}');
+
+  function showScore() { scoreEl.innerHTML = `승 <b>${rec.w}</b> · 패 <b>${rec.l}</b> · 무 <b>${rec.d}</b>`; }
+
+  function resize() {
+    const s = Math.max(280, Math.min(innerWidth - 16, innerHeight - 210, 640));
+    const dpr = window.devicePixelRatio || 1;
+    cell = (s - 2 * 20) / (N - 1); pad = 20; size = s;
+    cv.style.width = cv.style.height = s + 'px';
+    cv.width = cv.height = s * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  }
+
+  function newGame(asBlack) {
+    board = new Array(N * N).fill(0); // 1 = 흑, 2 = 백
+    me = asBlack ? 1 : 2; ai = 3 - me; turn = 1; moves = []; over = false; winLine = null;
+    msg.textContent = asBlack ? '당신은 ⚫ 흑. 먼저 두세요!' : '당신은 ⚪ 백. 컴퓨터가 먼저 둡니다.';
+    draw();
+    if (turn === ai) aiMove();
+  }
+
+  const at = (r, c) => (r < 0 || c < 0 || r >= N || c >= N ? -1 : board[r * N + c]);
+
+  function fiveFrom(i, p) {
+    const r = Math.floor(i / N), c = i % N;
+    for (const [dr, dc] of DIRS) {
+      let line = [i];
+      for (let k = 1; at(r + dr * k, c + dc * k) === p; k++) line.push((r + dr * k) * N + c + dc * k);
+      for (let k = 1; at(r - dr * k, c - dc * k) === p; k++) line.unshift((r - dr * k) * N + c - dc * k);
+      if (line.length >= 5) return line;
+    }
+    return null;
+  }
+
+  function place(i) {
+    board[i] = turn; moves.push(i);
+    const line = fiveFrom(i, turn);
+    if (line) {
+      over = true; winLine = line;
+      if (turn === me) { rec.w++; msg.textContent = '🎉 승리했어요!'; } else { rec.l++; msg.textContent = '😢 컴퓨터가 이겼어요. 다시 도전!'; }
+      localStorage.setItem('omok-record', JSON.stringify(rec)); showScore();
+    } else if (moves.length === N * N) {
+      over = true; rec.d++; localStorage.setItem('omok-record', JSON.stringify(rec)); showScore();
+      msg.textContent = '무승부예요.';
+    } else {
+      turn = 3 - turn;
+      if (turn === me) msg.textContent = '당신 차례예요.';
+    }
+    draw();
+  }
+
+  /* ---------- 컴퓨터 ---------- */
+  // 칸 i 에 p 의 돌을 놓았을 때, i 를 지나는 모든 5칸 창(상대 돌 없는 창)의 점수 합
+  function cellScore(i, p) {
+    const r = Math.floor(i / N), c = i % N;
+    let total = 0;
+    for (const [dr, dc] of DIRS) {
+      for (let s = -4; s <= 0; s++) {
+        let mine = 1, blocked = false;
+        for (let k = s; k < s + 5; k++) {
+          if (k === 0) continue;
+          const v = at(r + dr * k, c + dc * k);
+          if (v === -1 || v === 3 - p) { blocked = true; break; }
+          if (v === p) mine++;
+        }
+        if (!blocked) total += W[Math.min(5, mine)];
+      }
+    }
+    return total;
+  }
+
+  function candidates() {
+    const out = [];
+    for (let i = 0; i < N * N; i++) {
+      if (board[i]) continue;
+      const r = Math.floor(i / N), c = i % N;
+      let near = false;
+      for (let dr = -2; dr <= 2 && !near; dr++) for (let dc = -2; dc <= 2; dc++) if (at(r + dr, c + dc) > 0) { near = true; break; }
+      if (near) out.push(i);
+    }
+    return out;
+  }
+
+  function choose() {
+    if (!moves.length) return Math.floor(N / 2) * N + Math.floor(N / 2);
+    const defW = [0.7, 0.9, 1.0][level];
+    const scored = candidates().map((i) => ({ i, s: cellScore(i, ai) * 1.0 + cellScore(i, me) * defW }));
+    scored.sort((a, b) => b.s - a.s);
+    if (scored[0].s >= 9e6 * defW) return scored[0].i; // 이기거나 꼭 막아야 하는 자리
+    // 어려움: 상위 후보 중 상대의 최선 응수를 한 수 더 내다봄
+    if (level === 2) {
+      let bestI = scored[0].i, bestV = -Infinity;
+      for (const { i, s } of scored.slice(0, 8)) {
+        board[i] = ai;
+        let reply = 0;
+        for (const j of candidates()) reply = Math.max(reply, cellScore(j, me) * 1.0 + cellScore(j, ai) * 0.5);
+        board[i] = 0;
+        const v = s - reply * 0.8;
+        if (v > bestV) { bestV = v; bestI = i; }
+      }
+      return bestI;
+    }
+    const top = level === 0 ? 5 : 2;
+    const pool = scored.slice(0, top).filter((x) => x.s >= scored[0].s * (level === 0 ? 0.3 : 0.85));
+    return pool[Math.floor(Math.random() * pool.length)].i;
+  }
+
+  function aiMove() {
+    thinking = true; msg.textContent = '컴퓨터가 생각 중…';
+    setTimeout(() => { thinking = false; if (!over) place(choose()); }, 250 + Math.random() * 250);
+  }
+
+  /* ---------- 그리기 ---------- */
+  function draw() {
+    if (!board) return;
+    const g = ctx.createLinearGradient(0, 0, size, size);
+    g.addColorStop(0, '#e9c27b'); g.addColorStop(1, '#d6a65a');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(60,40,20,.75)'; ctx.lineWidth = 1;
+    for (let k = 0; k < N; k++) {
+      ctx.beginPath(); ctx.moveTo(pad, pad + k * cell); ctx.lineTo(pad + (N - 1) * cell, pad + k * cell); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pad + k * cell, pad); ctx.lineTo(pad + k * cell, pad + (N - 1) * cell); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(60,40,20,.85)';
+    for (const r of [3, 7, 11]) for (const c of [3, 7, 11]) { ctx.beginPath(); ctx.arc(pad + c * cell, pad + r * cell, 3, 0, Math.PI * 2); ctx.fill(); }
+    const rad = cell * 0.44;
+    board.forEach((v, i) => {
+      if (!v) return;
+      const x = pad + (i % N) * cell, y = pad + Math.floor(i / N) * cell;
+      const sg = ctx.createRadialGradient(x - rad * .35, y - rad * .35, rad * .1, x, y, rad);
+      if (v === 1) { sg.addColorStop(0, '#666'); sg.addColorStop(1, '#0c0c0c'); } else { sg.addColorStop(0, '#fff'); sg.addColorStop(1, '#cfcfcf'); }
+      ctx.fillStyle = sg; ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowColor = 'transparent';
+    });
+    if (moves.length) {
+      const i = moves[moves.length - 1];
+      ctx.fillStyle = '#e03131';
+      ctx.beginPath(); ctx.arc(pad + (i % N) * cell, pad + Math.floor(i / N) * cell, Math.max(2.5, rad * .25), 0, Math.PI * 2); ctx.fill();
+    }
+    if (winLine) {
+      const a = winLine[0], b = winLine[winLine.length - 1];
+      ctx.strokeStyle = 'rgba(224,49,49,.85)'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(pad + (a % N) * cell, pad + Math.floor(a / N) * cell); ctx.lineTo(pad + (b % N) * cell, pad + Math.floor(b / N) * cell); ctx.stroke();
+    }
+  }
+
+  cv.addEventListener('click', (e) => {
+    if (over || thinking || turn !== me) return;
+    const rct = cv.getBoundingClientRect();
+    const c = Math.round((e.clientX - rct.left - pad) / cell), r = Math.round((e.clientY - rct.top - pad) / cell);
+    if (r < 0 || c < 0 || r >= N || c >= N || board[r * N + c]) return;
+    place(r * N + c);
+    if (!over) aiMove();
+  });
+  document.getElementById('black').onclick = () => newGame(true);
+  document.getElementById('white').onclick = () => newGame(false);
+  document.getElementById('undo').onclick = () => {
+    if (thinking || !moves.length) return;
+    // 내 마지막 수까지 되돌림
+    do {
+      const i = moves.pop(); board[i] = 0; turn = 3 - turn;
+    } while (moves.length && turn !== me);
+    if (turn !== me) { // 컴퓨터가 첫 수를 둔 상태로 되돌아감
+      if (!moves.length) { newGame(me === 1); return; }
+    }
+    if (over) { over = false; winLine = null; }
+    msg.textContent = '한 수 물렀어요. 당신 차례예요.';
+    draw();
+  };
+  document.getElementById('levels').onclick = (e) => {
+    const b = e.target.closest('[data-l]'); if (!b) return;
+    level = +b.dataset.l; localStorage.setItem('omok-level', level); markLevel();
+  };
+  function markLevel() { document.querySelectorAll('#levels button').forEach((b) => b.classList.toggle('active', +b.dataset.l === level)); }
+  addEventListener('resize', resize);
+  markLevel(); showScore();
+  newGame(true);
+  resize();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>슬라이드 퍼즐</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #1d1b33; color: #f2f0ff; font-family: system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  .wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 16px 12px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 8px 14px; background: #2e2b4f; color: #f2f0ff; cursor: pointer; touch-action: manipulation; }
+  button.active { background: #7c6cff; }
+  .stats { display: flex; gap: 22px; font-weight: 800; font-size: 18px; }
+  .stats small { font-weight: 400; opacity: .7; }
+  .board { position: relative; background: #2a2746; border-radius: 16px; padding: 6px; box-sizing: content-box; touch-action: none; }
+  .tile { position: absolute; left: 0; top: 0; display: grid; place-items: center; border-radius: 12px; font-weight: 900; cursor: pointer;
+          transition: transform .12s ease-out; box-shadow: inset 0 -4px 0 rgba(0,0,0,.18); color: #fff; }
+  .tile.ok { box-shadow: inset 0 -4px 0 rgba(0,0,0,.18), 0 0 0 3px rgba(255,255,255,.55) inset; }
+  .msg { min-height: 26px; font-weight: 700; text-align: center; }
+  .hint { font-size: 13px; opacity: .65; text-align: center; }
+  .win { animation: pop .5s ease-out; }
+  @keyframes pop { 0% { transform: scale(.96); } 60% { transform: scale(1.03); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar" id="sizes">
+    <button data-n="3">3×3</button><button data-n="4">4×4</button><button data-n="5">5×5</button>
+  </div>
+  <div class="stats"><span><small>이동</small> <b id="moves">0</b></span><span><small>시간</small> <b id="time">0</b>초</span></div>
+  <div class="board" id="board"></div>
+  <div class="msg" id="msg"></div>
+  <div class="bar"><button id="shuffle">🔀 새로 섞기</button></div>
+  <div class="hint">빈칸 옆 조각을 누르거나 방향키로 움직여 1부터 순서대로 맞추세요.<br>같은 줄의 조각을 누르면 여러 칸을 한 번에 밀 수 있어요.</div>
+</div>
+<script>
+(() => {
+  const board = document.getElementById('board');
+  const movesEl = document.getElementById('moves');
+  const timeEl = document.getElementById('time');
+  const msg = document.getElementById('msg');
+  let N = +localStorage.getItem('slide-size') || 4;
+  let tiles, empty, moves, t0, timer, solved, cell, gap = 6;
+
+  const best = () => JSON.parse(localStorage.getItem('slide-best') || '{}');
+
+  function layout() {
+    const size = Math.min(innerWidth - 40, innerHeight - 260, 480);
+    cell = Math.floor((Math.max(size, 220) - gap * (N - 1)) / N);
+    board.style.width = board.style.height = cell * N + gap * (N - 1) + 'px';
+    render();
+  }
+
+  function newGame(n = N) {
+    N = n; localStorage.setItem('slide-size', N);
+    document.querySelectorAll('#sizes button').forEach((b) => b.classList.toggle('active', +b.dataset.n === N));
+    tiles = Array.from({ length: N * N }, (_, i) => (i + 1) % (N * N)); // 0 = 빈칸
+    empty = N * N - 1;
+    // 완성 상태에서 무작위로 움직여 섞으면 항상 풀 수 있음
+    let prev = -1;
+    for (let k = 0; k < N * N * 40; k++) {
+      const opts = neighbors(empty).filter((j) => j !== prev);
+      const j = opts[Math.floor(Math.random() * opts.length)];
+      prev = empty;
+      swap(j);
+    }
+    if (isSolved()) return newGame(n);
+    moves = 0; solved = false; t0 = 0; clearInterval(timer);
+    movesEl.textContent = 0; timeEl.textContent = 0;
+    const b = best()[N];
+    msg.textContent = b ? `최고 기록: ${b.moves}번 · ${b.time}초` : '';
+    board.innerHTML = '';
+    for (let v = 1; v < N * N; v++) {
+      const d = document.createElement('div');
+      d.className = 'tile';
+      d.textContent = v;
+      d.dataset.v = v;
+      const hue = 250 - (v / (N * N)) * 200;
+      d.style.background = `linear-gradient(160deg, hsl(${hue},75%,62%), hsl(${hue},70%,48%))`;
+      board.appendChild(d);
+    }
+    board.classList.remove('win');
+    layout();
+  }
+
+  const neighbors = (i) => {
+    const r = Math.floor(i / N), c = i % N, out = [];
+    if (r > 0) out.push(i - N); if (r < N - 1) out.push(i + N);
+    if (c > 0) out.push(i - 1); if (c < N - 1) out.push(i + 1);
+    return out;
+  };
+  function swap(j) { tiles[empty] = tiles[j]; tiles[j] = 0; empty = j; }
+  const isSolved = () => tiles.every((v, i) => v === (i + 1) % (N * N));
+
+  function render() {
+    const font = Math.max(14, cell * 0.38);
+    board.querySelectorAll('.tile').forEach((d) => {
+      const v = +d.dataset.v, i = tiles.indexOf(v);
+      d.style.width = d.style.height = cell + 'px';
+      d.style.fontSize = font + 'px';
+      d.style.transform = `translate(${(i % N) * (cell + gap) + 6}px, ${Math.floor(i / N) * (cell + gap) + 6}px)`;
+      d.classList.toggle('ok', i === v - 1);
+    });
+  }
+
+  // 클릭한 조각과 빈칸이 같은 줄이면 그 사이 조각들을 모두 민다
+  function moveTo(i) {
+    if (solved) return;
+    const r = Math.floor(i / N), c = i % N, er = Math.floor(empty / N), ec = empty % N;
+    if (r !== er && c !== ec || i === empty) return;
+    const step = r === er ? (c < ec ? -1 : 1) : (r < er ? -N : N);
+    while (empty !== i) { swap(empty + step); moves++; }
+    afterMove();
+  }
+  function moveDir(dr, dc) { // 빈칸 기준 반대쪽 조각이 빈칸으로
+    const er = Math.floor(empty / N), ec = empty % N, r = er - dr, c = ec - dc;
+    if (r < 0 || r >= N || c < 0 || c >= N) return;
+    moveTo(r * N + c);
+  }
+  function afterMove() {
+    if (!t0) { t0 = Date.now(); timer = setInterval(() => { timeEl.textContent = Math.floor((Date.now() - t0) / 1000); }, 250); }
+    movesEl.textContent = moves;
+    render();
+    if (isSolved()) {
+      solved = true; clearInterval(timer);
+      const time = Math.floor((Date.now() - t0) / 1000);
+      timeEl.textContent = time;
+      const b = best(), prev = b[N];
+      const rec = !prev || moves < prev.moves || (moves === prev.moves && time < prev.time);
+      if (rec) { b[N] = { moves, time }; localStorage.setItem('slide-best', JSON.stringify(b)); }
+      msg.textContent = `🎉 완성! ${moves}번 · ${time}초${rec ? ' · 최고 기록!' : ''}`;
+      board.classList.add('win');
+    }
+  }
+
+  board.addEventListener('pointerdown', (e) => {
+    const t = e.target.closest('.tile'); if (!t) return;
+    moveTo(tiles.indexOf(+t.dataset.v));
+  });
+  addEventListener('keydown', (e) => {
+    const k = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], KeyW: [-1, 0], KeyS: [1, 0], KeyA: [0, -1], KeyD: [0, 1] }[e.code];
+    if (k) { e.preventDefault(); moveDir(k[0], k[1]); } // 누른 방향으로 조각이 움직임
+  });
+  document.getElementById('sizes').onclick = (e) => { const b = e.target.closest('[data-n]'); if (b) newGame(+b.dataset.n); };
+  document.getElementById('shuffle').onclick = () => newGame();
+  addEventListener('resize', layout);
+  newGame();
+})();
+</script>
+</body>
+</html>

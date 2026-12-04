@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>짝 맞추기</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #fff7ec; color: #3b2a1a; font-family: system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  .wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 14px 10px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 8px 14px; background: #fff; color: #3b2a1a; box-shadow: 0 1px 4px rgba(0,0,0,.12); cursor: pointer; touch-action: manipulation; }
+  button.active { background: #ff8a3d; color: #fff; }
+  .stats { display: flex; gap: 22px; font-weight: 800; font-size: 18px; }
+  .stats small { font-weight: 400; opacity: .7; }
+  .grid { display: grid; gap: 8px; }
+  .card { width: var(--s); height: calc(var(--s) * 1.2); perspective: 600px; cursor: pointer; touch-action: manipulation; }
+  .inner { position: relative; width: 100%; height: 100%; transition: transform .35s; transform-style: preserve-3d; }
+  .card.up .inner, .card.done .inner { transform: rotateY(180deg); }
+  .face { position: absolute; inset: 0; border-radius: 12px; display: grid; place-items: center; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  .back { background: linear-gradient(135deg, #ff9f5a, #ff6f61); box-shadow: 0 3px 0 #d9534a; }
+  .back::after { content: '?'; color: rgba(255,255,255,.75); font-weight: 900; font-size: calc(var(--s) * .4); }
+  .front { background: #fff; transform: rotateY(180deg); font-size: calc(var(--s) * .55); box-shadow: 0 3px 0 #e6d6c4; }
+  .card.done .front { background: #e9ffe9; box-shadow: 0 3px 0 #b6e3b6; }
+  .card.shake .inner { animation: shake .35s; }
+  @keyframes shake { 25% { transform: rotateY(180deg) translateX(-4px); } 75% { transform: rotateY(180deg) translateX(4px); } }
+  .msg { min-height: 26px; font-weight: 700; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar" id="levels">
+    <button data-l="0">쉬움 12장</button><button data-l="1">보통 16장</button><button data-l="2">어려움 24장</button>
+  </div>
+  <div class="stats">
+    <span><small>시도</small> <b id="tries">0</b></span>
+    <span><small>찾은 짝</small> <b id="pairs">0</b></span>
+    <span><small>시간</small> <b id="time">0</b>초</span>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="msg" id="msg"></div>
+  <div class="bar"><button id="restart">🔄 새 게임</button></div>
+</div>
+<script>
+(() => {
+  const LEVELS = [{ cols: 4, rows: 3 }, { cols: 4, rows: 4 }, { cols: 6, rows: 4 }];
+  const ICONS = ['🍎', '🍌', '🍇', '🍓', '🍒', '🥝', '🍑', '🍍', '🥕', '🌽', '🍄', '🌻', '🌈', '⭐', '🌙', '⚡', '🎈', '🎁', '🎵', '⚽', '🚀', '🐶', '🐱', '🐼', '🦊', '🐸', '🐧', '🦄'];
+  const grid = document.getElementById('grid');
+  const triesEl = document.getElementById('tries');
+  const pairsEl = document.getElementById('pairs');
+  const timeEl = document.getElementById('time');
+  const msg = document.getElementById('msg');
+  let L = +localStorage.getItem('memory-level') || 0;
+  let cards, open, tries, found, total, lock, t0, timer;
+
+  const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const best = () => JSON.parse(localStorage.getItem('memory-best') || '{}');
+
+  function size() {
+    const { cols, rows } = LEVELS[L];
+    const byW = (Math.min(innerWidth, 720) - 20 - 8 * (cols - 1)) / cols;
+    const byH = (innerHeight - 220 - 8 * (rows - 1)) / rows / 1.2;
+    grid.style.setProperty('--s', Math.max(44, Math.min(110, byW, byH)) + 'px');
+  }
+
+  function newGame(level = L) {
+    L = level; localStorage.setItem('memory-level', L);
+    document.querySelectorAll('#levels button').forEach((b) => b.classList.toggle('active', +b.dataset.l === L));
+    const { cols, rows } = LEVELS[L];
+    total = cols * rows / 2;
+    const icons = shuffle(ICONS.slice()).slice(0, total);
+    cards = shuffle([...icons, ...icons]).map((icon, i) => ({ i, icon, done: false }));
+    open = []; tries = 0; found = 0; lock = false; t0 = 0; clearInterval(timer);
+    triesEl.textContent = 0; pairsEl.textContent = `0/${total}`; timeEl.textContent = 0;
+    const b = best()[L];
+    msg.textContent = b ? `최고 기록: ${b.tries}번 시도 · ${b.time}초` : '같은 그림 두 장을 찾아 보세요!';
+    grid.style.gridTemplateColumns = `repeat(${cols}, var(--s))`;
+    grid.innerHTML = cards.map((c) => `<div class="card" data-i="${c.i}"><div class="inner"><div class="face back"></div><div class="face front">${c.icon}</div></div></div>`).join('');
+    size();
+  }
+
+  function flip(i) {
+    const c = cards[i];
+    if (lock || c.done || open.includes(i)) return;
+    if (!t0) { t0 = Date.now(); timer = setInterval(() => { timeEl.textContent = Math.floor((Date.now() - t0) / 1000); }, 250); }
+    open.push(i);
+    grid.children[i].classList.add('up');
+    if (open.length < 2) return;
+    tries++; triesEl.textContent = tries;
+    const [a, b] = open;
+    if (cards[a].icon === cards[b].icon) {
+      cards[a].done = cards[b].done = true;
+      [a, b].forEach((k) => { grid.children[k].classList.remove('up'); grid.children[k].classList.add('done'); });
+      open = []; found++;
+      pairsEl.textContent = `${found}/${total}`;
+      if (found === total) win();
+    } else {
+      lock = true;
+      setTimeout(() => {
+        [a, b].forEach((k) => { grid.children[k].classList.add('shake'); });
+        setTimeout(() => {
+          [a, b].forEach((k) => grid.children[k].classList.remove('up', 'shake'));
+          open = []; lock = false;
+        }, 350);
+      }, 500);
+    }
+  }
+
+  function win() {
+    clearInterval(timer);
+    const time = Math.floor((Date.now() - t0) / 1000);
+    timeEl.textContent = time;
+    const b = best(), prev = b[L];
+    const rec = !prev || tries < prev.tries || (tries === prev.tries && time < prev.time);
+    if (rec) { b[L] = { tries, time }; localStorage.setItem('memory-best', JSON.stringify(b)); }
+    msg.textContent = `🎉 모두 찾았어요! ${tries}번 시도 · ${time}초${rec ? ' · 최고 기록!' : ''}`;
+  }
+
+  grid.addEventListener('click', (e) => { const c = e.target.closest('.card'); if (c) flip(+c.dataset.i); });
+  document.getElementById('levels').onclick = (e) => { const b = e.target.closest('[data-l]'); if (b) newGame(+b.dataset.l); };
+  document.getElementById('restart').onclick = () => newGame();
+  addEventListener('resize', size);
+  newGame();
+})();
+</script>
+</body>
+</html>

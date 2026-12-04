@@ -6,7 +6,12 @@
     { id: 'runner', title: '큐브 러너', emoji: '🟨', description: '자동으로 달리는 큐브! 가시와 블록을 점프로 피하며 최대한 멀리 가세요.', controls: '탭 · 클릭 · 스페이스: 점프 (꾹 누르면 연속 점프)' },
     { id: 'snake', title: '스네이크', emoji: '🐍', description: '먹이를 먹고 점점 길어지는 뱀. 벽과 몸에 부딪히지 마세요.', controls: '방향키 · WASD · 스와이프 · 화면 버튼' },
     { id: 'breakout', title: '벽돌깨기', emoji: '🧱', description: '공을 튕겨 벽돌을 모두 깨세요. 레벨이 오를수록 어려워져요.', controls: '마우스 · 손가락 · 좌우 방향키, 탭/스페이스로 발사' },
-    { id: 'mines', title: '지뢰찾기', emoji: '💣', description: '숫자 힌트로 지뢰를 피해 모든 칸을 여세요. 초급·중급·고급.', controls: '클릭: 열기 · 우클릭/길게 누르기: 깃발' }
+    { id: 'mines', title: '지뢰찾기', emoji: '💣', description: '숫자 힌트로 지뢰를 피해 모든 칸을 여세요. 초급·중급·고급.', controls: '클릭: 열기 · 우클릭/길게 누르기: 깃발' },
+    { id: 'shooter', title: '별똥별 슈터', emoji: '🚀', description: '운석과 외계 우주선을 쏘아 떨어뜨리세요. 파워업(P)과 방어막(S)을 모으며 버티는 슈팅 게임.', controls: '드래그 · 마우스 · 방향키로 이동 (자동 발사)' },
+    { id: 'sudoku', title: '스도쿠', emoji: '🧩', description: '매번 새로 만들어지는 숫자 퍼즐. 메모·힌트·되돌리기 지원, 진행 상황 자동 저장.', controls: '칸 선택 후 숫자 입력 · 키보드 1~9 · N: 메모' },
+    { id: 'omok', title: '오목', emoji: '⚫', description: '컴퓨터와 겨루는 오목. 가로·세로·대각선으로 5개를 먼저 이으면 승리!', controls: '빈 교차점을 눌러 돌 놓기 · 무르기 가능' },
+    { id: 'slide', title: '슬라이드 퍼즐', emoji: '🔢', description: '빈칸으로 숫자 조각을 밀어 1부터 순서대로 맞추세요. 3×3 · 4×4 · 5×5.', controls: '조각 누르기 · 방향키' },
+    { id: 'memory', title: '짝 맞추기', emoji: '🃏', description: '카드를 두 장씩 뒤집어 같은 그림을 찾는 기억력 게임.', controls: '카드를 눌러 뒤집기' }
   ].map((g) => ({ ...g, builtin: true, src: `/games/${g.id}/index.html` }));
 
   const app = document.getElementById('app');
