@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>지렁이 아레나</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10131f; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; font-family: system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #boost { position: fixed; right: 18px; bottom: 22px; width: 78px; height: 78px; border-radius: 50%; border: 0; background: rgba(255,209,102,.85); color: #3b2a00; font-weight: 900; font-size: 15px; display: none; touch-action: none; }
+  #boost.on { background: #ff9f1c; transform: scale(.94); }
+  @media (pointer: coarse) { #boost { display: block; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="boost">부스트</button>
+<script>
+(() => {
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const WORLD = 3000, FOOD_COUNT = 700, BOTS = 12, SEG = 9;
+  const NAMES = ['꿈틀이', '번개', '말랑', '쭉쭉이', '꼬물', '용용', '초코', '민트', '보라돌이', '번쩍', '구불', '젤리', '스르륵', '도토리', '망고', '콩콩'];
+  const HUES = [0, 25, 45, 90, 140, 170, 195, 220, 260, 285, 310, 335];
+  let W, H, dpr;
+  function resize() { dpr = window.devicePixelRatio || 1; W = innerWidth; H = innerHeight; cv.width = W * dpr; cv.height = H * dpr; }
+  addEventListener('resize', resize); resize();
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const angDiff = (a, b) => { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; };
+  let best = +localStorage.getItem('worm-best') || 0;
+  let state = 'ready', worms, food, player, parts, camX, camY, zoom = 1, deadAt = 0;
+
+  function makeFood(x, y, v = 1, hue) {
+    return { x: x ?? rand(30, WORLD - 30), y: y ?? rand(30, WORLD - 30), v, r: 3 + v * 1.6, hue: hue ?? Math.floor(Math.random() * 360), ph: Math.random() * 6 };
+  }
+  function makeWorm(isPlayer) {
+    const x = rand(300, WORLD - 300), y = rand(300, WORLD - 300), a = rand(0, Math.PI * 2);
+    const segs = [];
+    for (let i = 0; i < 12; i++) segs.push({ x: x - Math.cos(a) * i * SEG, y: y - Math.sin(a) * i * SEG });
+    return {
+      isPlayer, name: isPlayer ? '나' : NAMES[Math.floor(Math.random() * NAMES.length)],
+      hue: isPlayer ? 50 : HUES[Math.floor(Math.random() * HUES.length)],
+      angle: a, target: a, segs, score: isPlayer ? 10 : Math.floor(rand(10, 120)), boost: false, alive: true, think: 0, boostT: 0
+    };
+  }
+  const lengthOf = (w) => Math.floor(12 + w.score / 2.5);
+  const radiusOf = (w) => 7 + Math.min(13, w.score / 60);
+
+  function start() {
+    worms = [player = makeWorm(true)];
+    for (let i = 0; i < BOTS; i++) worms.push(makeWorm(false));
+    food = Array.from({ length: FOOD_COUNT }, () => makeFood());
+    parts = [];
+    state = 'play';
+  }
+
+  /* ---------- 입력 ---------- */
+  let pointer = null, boostKey = false, boostBtn = false, mouseDown = false, keyTurn = 0;
+  addEventListener('pointermove', (e) => { if (e.target.id !== 'boost') pointer = { x: e.clientX, y: e.clientY }; });
+  cv.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (state !== 'play') { if (state === 'ready' || performance.now() - deadAt > 800) start(); return; }
+    pointer = { x: e.clientX, y: e.clientY };
+    if (e.pointerType === 'mouse') mouseDown = true;
+  });
+  addEventListener('pointerup', (e) => { if (e.pointerType === 'mouse') mouseDown = false; });
+  const bb = document.getElementById('boost');
+  bb.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); boostBtn = true; bb.classList.add('on'); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => bb.addEventListener(t, () => { boostBtn = false; bb.classList.remove('on'); }));
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); if (state !== 'play') { if (state === 'ready' || performance.now() - deadAt > 800) start(); } else boostKey = true; }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { keyTurn = -1; pointer = null; }
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') { keyTurn = 1; pointer = null; }
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') boostKey = true;
+  });
+  addEventListener('keyup', (e) => {
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') boostKey = false;
+    if (['ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD'].includes(e.code)) keyTurn = 0;
+  });
+
+  /* ---------- 봇 AI ---------- */
+  function danger(px, py, self) {
+    if (px < 40 || py < 40 || px > WORLD - 40 || py > WORLD - 40) return true;
+    for (const o of worms) {
+      if (!o.alive || o === self) continue;
+      const r = radiusOf(o) + 14;
+      const h = o.segs[0];
+      if (Math.abs(h.x - px) > 600 || Math.abs(h.y - py) > 600) continue;
+      for (let i = 0; i < o.segs.length; i += 2) { const s = o.segs[i]; if ((s.x - px) ** 2 + (s.y - py) ** 2 < r * r) return true; }
+    }
+    return false;
+  }
+  function botThink(w) {
+    const h = w.segs[0];
+    // 앞쪽이 위험하면 피함
+    for (const d of [50, 110]) {
+      if (danger(h.x + Math.cos(w.angle) * d, h.y + Math.sin(w.angle) * d, w)) {
+        const left = !danger(h.x + Math.cos(w.angle - 1.2) * d, h.y + Math.sin(w.angle - 1.2) * d, w);
+        w.target = w.angle + (left ? -1.6 : 1.6);
+        w.think = 12; w.boost = false;
+        return;
+      }
+    }
+    // 가까운 먹이 쪽으로
+    let bestF = null, bd = 380 * 380;
+    for (const f of food) { const d = (f.x - h.x) ** 2 + (f.y - h.y) ** 2; if (d < bd * (1 / f.v)) { bd = d; bestF = f; } }
+    w.target = bestF ? Math.atan2(bestF.y - h.y, bestF.x - h.x) : w.angle + rand(-0.6, 0.6);
+    // 가끔 플레이어 앞을 가로막으려 부스트
+    w.boost = w.score > 40 && Math.random() < 0.04;
+    w.think = 8 + Math.random() * 10;
+  }
+
+  /* ---------- 업데이트 ---------- */
+  function kill(w) {
+    w.alive = false;
+    for (let i = 0; i < w.segs.length; i += 2) {
+      const s = w.segs[i];
+      food.push(makeFood(s.x + rand(-6, 6), s.y + rand(-6, 6), 2 + Math.floor(Math.random() * 2), w.hue));
+    }
+    if (w.isPlayer) {
+      state = 'dead'; deadAt = performance.now();
+      if (Math.floor(w.score) > best) { best = Math.floor(w.score); localStorage.setItem('worm-best', best); }
+      if (navigator.vibrate) navigator.vibrate(200);
+    } else setTimeout(() => { const i = worms.indexOf(w); if (i >= 0) worms[i] = makeWorm(false); }, 3000);
+  }
+
+  function update(dt) {
+    for (const f of food) f.ph += 0.05 * dt;
+    for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= 0.04 * dt; }
+    parts = parts.filter((p) => p.life > 0);
+    // 플레이어 조작 (시작 화면·탈락 화면에서도 봇들은 계속 움직임)
+    if (state === 'play' && player && player.alive) {
+      if (pointer) player.target = Math.atan2(pointer.y - H / 2, pointer.x - W / 2);
+      else if (keyTurn) player.target = player.angle + keyTurn * 0.5;
+      player.boost = boostKey || boostBtn || mouseDown;
+    }
+
+    for (const w of worms) {
+      if (!w.alive) continue;
+      if (!w.isPlayer && (w.think -= dt) <= 0) botThink(w);
+      const canBoost = w.boost && w.score > 12;
+      const speed = (canBoost ? 5.2 : 2.8) * dt;
+      const turn = (0.09 - Math.min(0.04, w.score / 8000)) * dt;
+      const d = angDiff(w.angle, w.target);
+      w.angle += Math.max(-turn, Math.min(turn, d));
+      const nh = w.segs[0];
+      nh.x += Math.cos(w.angle) * speed; nh.y += Math.sin(w.angle) * speed;
+      // 몸 마디는 SEG 간격을 유지하며 앞 마디를 따라옴
+      for (let i = 1; i < w.segs.length; i++) {
+        const a = w.segs[i - 1], b = w.segs[i];
+        const dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy) || 1;
+        if (dist > SEG) { b.x = a.x + dx / dist * SEG; b.y = a.y + dy / dist * SEG; }
+      }
+      const want = lengthOf(w);
+      while (w.segs.length < want) w.segs.push({ ...w.segs[w.segs.length - 1] });
+      while (w.segs.length > want) w.segs.pop();
+      // 부스트하면 길이가 줄고 먹이를 흘림
+      if (canBoost) {
+        w.boostT += dt;
+        if (w.boostT > 6) { w.boostT = 0; w.score -= 1; const t = w.segs[w.segs.length - 1]; food.push(makeFood(t.x, t.y, 1, w.hue)); }
+      }
+      // 벽
+      if (nh.x < 0 || nh.y < 0 || nh.x > WORLD || nh.y > WORLD) { kill(w); continue; }
+      // 먹이
+      const r = radiusOf(w);
+      for (const f of food) {
+        const dx = f.x - nh.x, dy = f.y - nh.y, dd = dx * dx + dy * dy;
+        if (dd < (r + 40) ** 2) { f.x -= dx * 0.12 * dt; f.y -= dy * 0.12 * dt; } // 살짝 끌려옴
+        if (dd < (r + f.r) ** 2) { f.eaten = true; w.score += f.v; }
+      }
+    }
+    food = food.filter((f) => !f.eaten);
+    while (food.length < FOOD_COUNT) food.push(makeFood());
+
+    // 머리가 다른 지렁이 몸에 닿으면 탈락
+    for (const w of worms) {
+      if (!w.alive) continue;
+      const h = w.segs[0], r = radiusOf(w) * 0.8;
+      for (const o of worms) {
+        if (o === w || !o.alive) continue;
+        const or = radiusOf(o);
+        if (Math.abs(o.segs[0].x - h.x) > 1500 || Math.abs(o.segs[0].y - h.y) > 1500) continue;
+        for (let i = 1; i < o.segs.length; i++) {
+          const s = o.segs[i];
+          if ((s.x - h.x) ** 2 + (s.y - h.y) ** 2 < (r + or * 0.85) ** 2) {
+            kill(w);
+            for (let n = 0; n < 20; n++) parts.push({ x: h.x, y: h.y, vx: rand(-4, 4), vy: rand(-4, 4), life: 1, hue: w.hue });
+            break;
+          }
+        }
+        if (!w.alive) break;
+      }
+    }
+  }
+
+  /* ---------- 그리기 ---------- */
+  function draw() {
+    const target = player ? player.segs[0] : { x: WORLD / 2, y: WORLD / 2 };
+    camX = target.x; camY = target.y;
+    const want = player ? Math.max(0.55, 1 - player.score / 2500) : 1;
+    zoom += (want - zoom) * 0.05;
+    const z = zoom * Math.min(1, Math.max(W, H) / 900) + 0.15;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#10131f'; ctx.fillRect(0, 0, W, H);
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (W / 2 - camX * z), dpr * (H / 2 - camY * z));
+    const vx0 = camX - W / 2 / z, vy0 = camY - H / 2 / z, vx1 = camX + W / 2 / z, vy1 = camY + H / 2 / z;
+
+    // 바닥 무늬와 경계
+    ctx.fillStyle = '#171b2c'; ctx.fillRect(0, 0, WORLD, WORLD);
+    ctx.strokeStyle = 'rgba(255,255,255,.05)'; ctx.lineWidth = 2;
+    for (let x = Math.floor(vx0 / 60) * 60; x < vx1; x += 60) { if (x < 0 || x > WORLD) continue; ctx.beginPath(); ctx.moveTo(x, Math.max(0, vy0)); ctx.lineTo(x, Math.min(WORLD, vy1)); ctx.stroke(); }
+    for (let y = Math.floor(vy0 / 60) * 60; y < vy1; y += 60) { if (y < 0 || y > WORLD) continue; ctx.beginPath(); ctx.moveTo(Math.max(0, vx0), y); ctx.lineTo(Math.min(WORLD, vx1), y); ctx.stroke(); }
+    ctx.strokeStyle = '#ff4d6d'; ctx.lineWidth = 8; ctx.strokeRect(0, 0, WORLD, WORLD);
+
+    for (const f of food) {
+      if (f.x < vx0 - 20 || f.x > vx1 + 20 || f.y < vy0 - 20 || f.y > vy1 + 20) continue;
+      const r = f.r + Math.sin(f.ph) * 0.8;
+      ctx.fillStyle = `hsla(${f.hue},90%,60%,.25)`; ctx.beginPath(); ctx.arc(f.x, f.y, r * 2, 0, 7); ctx.fill();
+      ctx.fillStyle = `hsl(${f.hue},90%,65%)`; ctx.beginPath(); ctx.arc(f.x, f.y, r, 0, 7); ctx.fill();
+    }
+
+    for (const w of worms) {
+      if (!w.alive) continue;
+      const r = radiusOf(w);
+      const boosting = w.boost && w.score > 12;
+      for (let i = w.segs.length - 1; i >= 0; i--) {
+        const s = w.segs[i];
+        if (s.x < vx0 - 40 || s.x > vx1 + 40 || s.y < vy0 - 40 || s.y > vy1 + 40) continue;
+        const stripe = Math.floor(i / 3) % 2;
+        ctx.fillStyle = `hsl(${w.hue},${boosting ? 100 : 80}%,${stripe ? 52 : 62}%)`;
+        ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, 7); ctx.fill();
+      }
+      const h = w.segs[0];
+      for (const side of [-1, 1]) {
+        const ex = h.x + Math.cos(w.angle + side * 0.6) * r * 0.55, ey = h.y + Math.sin(w.angle + side * 0.6) * r * 0.55;
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex, ey, r * 0.38, 0, 7); ctx.fill();
+        ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(ex + Math.cos(w.angle) * r * 0.15, ey + Math.sin(w.angle) * r * 0.15, r * 0.2, 0, 7); ctx.fill();
+      }
+      ctx.fillStyle = w.isPlayer ? '#ffd166' : 'rgba(255,255,255,.75)';
+      ctx.font = `bold ${Math.max(12, r)}px system-ui, sans-serif`; ctx.textAlign = 'center';
+      ctx.fillText(w.name, h.x, h.y - r - 8);
+    }
+    for (const p of parts) { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = `hsl(${p.hue},90%,60%)`; ctx.fillRect(p.x - 3, p.y - 3, 6, 6); }
+    ctx.globalAlpha = 1;
+
+    // HUD
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const alive = worms.filter((w) => w.alive).sort((a, b) => b.score - a.score);
+    const rank = alive.indexOf(player) + 1;
+    ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.fillRect(10, 10, 170, 32 + Math.min(5, alive.length) * 20);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'left'; ctx.fillText('🏆 순위', 20, 32);
+    alive.slice(0, 5).forEach((w, i) => {
+      ctx.fillStyle = w === player ? '#ffd166' : 'rgba(255,255,255,.85)'; ctx.font = '13px system-ui';
+      ctx.fillText(`${i + 1}. ${w.name}`, 20, 54 + i * 20);
+      ctx.textAlign = 'right'; ctx.fillText(Math.floor(w.score), 170, 54 + i * 20); ctx.textAlign = 'left';
+    });
+    if (state === 'play' && player) {
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'left';
+      ctx.fillText(`길이 ${Math.floor(player.score)} · ${rank}위 / ${alive.length}`, 12, H - 18);
+    }
+    // 미니맵
+    const mm = 90, mx = W - mm - 12, my = 12;
+    ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(mx, my, mm, mm);
+    ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.lineWidth = 1; ctx.strokeRect(mx, my, mm, mm);
+    for (const w of alive) {
+      const h = w.segs[0];
+      ctx.fillStyle = w === player ? '#ffd166' : `hsl(${w.hue},80%,60%)`;
+      const s = w === player ? 5 : 3;
+      ctx.fillRect(mx + h.x / WORLD * mm - s / 2, my + h.y / WORLD * mm - s / 2, s, s);
+    }
+
+    const msg = {
+      ready: ['🪱 지렁이 아레나', '마우스·손가락 방향으로 움직여요 (방향키도 가능)', '부스트: 클릭 유지 · 스페이스 · 오른쪽 아래 버튼', '머리가 다른 지렁이 몸에 닿으면 탈락!', '시작하려면 누르세요'],
+      dead: ['탈락! 💥', `길이 ${Math.floor(player ? player.score : 0)} · 최고 ${best}`, '', '', '다시 하려면 누르세요']
+    }[state];
+    if (msg) {
+      ctx.fillStyle = 'rgba(10,12,22,.75)'; ctx.fillRect(0, H / 2 - 120, W, 230);
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+      ctx.font = '900 36px system-ui'; ctx.fillText(msg[0], W / 2, H / 2 - 60);
+      ctx.font = '15px system-ui'; ctx.fillStyle = 'rgba(255,255,255,.85)';
+      ctx.fillText(msg[1], W / 2, H / 2 - 22); ctx.fillText(msg[2], W / 2, H / 2 + 2); ctx.fillText(msg[3], W / 2, H / 2 + 26);
+      ctx.fillStyle = '#ffd166'; ctx.font = 'bold 19px system-ui'; ctx.fillText(msg[4], W / 2, H / 2 + 75);
+    }
+  }
+
+  // 시작 화면 배경용 데모
+  worms = []; for (let i = 0; i < BOTS; i++) worms.push(makeWorm(false));
+  food = Array.from({ length: FOOD_COUNT }, () => makeFood()); parts = [];
+  player = null;
+  let last = performance.now();
+  function loop(t) {
+    const dt = Math.min(3, (t - last) / 16.667); last = t;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

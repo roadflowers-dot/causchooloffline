@@ -15,7 +15,10 @@
     { id: 'racer', title: '도로 질주', emoji: '🏎️', description: '차선을 바꿔 달리는 차들을 피하고 코인을 모으세요. 니트로(N)를 먹으면 순간 가속!', controls: '화면 왼쪽/오른쪽 탭 · 방향키' },
     { id: 'solitaire', title: '솔리테어', emoji: '🂡', description: '혼자 하는 고전 카드 게임(클론다이크). 한 장/세 장 뽑기, 되돌리기, 자동 완성 지원.', controls: '카드 탭: 자동 이동 · 드래그로 옮기기' },
     { id: 'mole', title: '두더지 잡기', emoji: '🔨', description: '30초 동안 튀어나오는 두더지를 잡으세요. 황금 두더지는 보너스, 폭탄은 조심!', controls: '두더지 탭 · 키보드 숫자 1~9' },
-    { id: 'baseball', title: '숫자 야구', emoji: '⚾', description: '숨겨진 숫자를 스트라이크·볼 힌트로 10번 안에 맞히는 추리 게임. 3자리 · 4자리.', controls: '숫자 선택 후 던지기 · 길게 누르면 아닌 숫자 표시' }
+    { id: 'baseball', title: '숫자 야구', emoji: '⚾', description: '숨겨진 숫자를 스트라이크·볼 힌트로 10번 안에 맞히는 추리 게임. 3자리 · 4자리.', controls: '숫자 선택 후 던지기 · 길게 누르면 아닌 숫자 표시' },
+    { id: 'worm', title: '지렁이 아레나', emoji: '🪱', description: '먹이를 먹고 길어지며 봇 지렁이들과 겨루는 아레나. 다른 지렁이 몸에 머리를 박으면 탈락!', controls: '마우스·터치 방향으로 이동 · 누르고 있기/스페이스 = 부스트 · ←→ 회전' },
+    { id: 'rhythm', title: '리듬 탭', emoji: '🎵', description: '즉석 합성 음악에 맞춰 떨어지는 노트를 치는 4줄 리듬 게임. 3곡 · 판정 · 콤보 · 랭크.', controls: 'D F J K (← ↓ ↑ →) · 터치는 줄 탭 · Space 일시정지' },
+    { id: 'maze', title: '미로 탈출', emoji: '🌀', description: '스테이지마다 커지는 미로에서 깃발까지 최대한 빨리 탈출. 갈림길까지 자동 달리기 · 어둠 모드.', controls: '방향키·WASD / 스와이프·탭 · F 어둠 모드 · R 다시' }
   ].map((g) => ({ ...g, builtin: true, src: `/games/${g.id}/index.html` }));
 
   const app = document.getElementById('app');

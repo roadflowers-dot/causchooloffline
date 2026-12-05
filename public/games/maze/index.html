@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>미로 탈출</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0f1724; color: #fff; font-family: system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .bar { position: fixed; top: 8px; right: 8px; display: flex; gap: 6px; }
+  .bar button { border: 1px solid #334155; background: rgba(30,41,59,.9); color: #fff; border-radius: 10px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  .bar button[aria-pressed="true"] { background: #f59e0b; border-color: #f59e0b; color: #111; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="bar">
+  <button id="fog" aria-pressed="false" title="어둠 모드 (F)">🔦 어둠</button>
+  <button id="restart" title="이 미로 처음부터 (R)">↺</button>
+</div>
+<script>
+(() => {
+  'use strict';
+  const cv = document.getElementById('c'), g = cv.getContext('2d');
+  let W, H, DPR;
+  function resize() {
+    DPR = Math.min(2, window.devicePixelRatio || 1);
+    W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR;
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  addEventListener('resize', resize); resize();
+
+  const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+  const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  const prog = load('maze-progress', { stage: 1, fog: false });
+  const bests = load('maze-best', {}); // { 크기: 초 }
+
+  const N = 1, E = 2, S = 4, Wd = 8;
+  const DIRS = { up: [0, -1, N, S], right: [1, 0, E, Wd], down: [0, 1, S, N], left: [-1, 0, Wd, E] };
+  const sizeOf = st => Math.min(8 + (st - 1) * 2, 30);
+
+  let stage, size, cells, player, goal, trail, state = 'ready', t0 = 0, elapsed = 0, path = [], nextDir = null, fog = !!prog.fog;
+  let anim = null, clearAt = 0, record = false, sparks = [];
+
+  function generate(n) {
+    const c = Array.from({ length: n }, () => new Array(n).fill(N | E | S | Wd));
+    const seen = Array.from({ length: n }, () => new Array(n).fill(false));
+    const stack = [[0, 0]]; seen[0][0] = true;
+    while (stack.length) {
+      const [x, y] = stack[stack.length - 1];
+      const opts = Object.values(DIRS).filter(([dx, dy]) => {
+        const nx = x + dx, ny = y + dy; return nx >= 0 && ny >= 0 && nx < n && ny < n && !seen[ny][nx];
+      });
+      if (!opts.length) { stack.pop(); continue; }
+      const [dx, dy, a, b] = opts[Math.floor(Math.random() * opts.length)];
+      c[y][x] &= ~a; c[y + dy][x + dx] &= ~b; seen[y + dy][x + dx] = true; stack.push([x + dx, y + dy]);
+    }
+    // 큰 미로에는 갈림길(순환)을 조금 추가 — 막다른 길만 있으면 너무 답답함
+    for (let i = 0; i < n * n * 0.04; i++) {
+      const x = 1 + Math.floor(Math.random() * (n - 2)), y = 1 + Math.floor(Math.random() * (n - 2));
+      const [dx, dy, a, b] = Object.values(DIRS)[Math.floor(Math.random() * 4)];
+      c[y][x] &= ~a; c[y + dy][x + dx] &= ~b;
+    }
+    return c;
+  }
+
+  function newStage(st, keepMaze) {
+    stage = st; size = sizeOf(st);
+    if (!keepMaze) cells = generate(size);
+    player = { x: 0, y: 0, px: 0, py: 0 };
+    goal = { x: size - 1, y: size - 1 };
+    trail = [[0, 0]]; path = []; nextDir = null; anim = null; sparks = [];
+    state = 'ready'; elapsed = 0; record = false;
+    prog.stage = st; save('maze-progress', prog);
+  }
+
+  const open = (x, y, d) => !(cells[y][x] & DIRS[d][2]);
+  const exits = (x, y) => Object.keys(DIRS).filter(d => open(x, y, d));
+  const back = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+  // 한 방향으로 갈림길·막다른 길·출구까지 자동으로 쭉 달림
+  function runPath(x, y, d) {
+    const out = [];
+    while (open(x, y, d)) {
+      x += DIRS[d][0]; y += DIRS[d][1]; out.push([x, y]);
+      if (x === goal.x && y === goal.y) break;
+      const ex = exits(x, y).filter(e => e !== back[d]);
+      if (ex.length !== 1) break;
+      d = ex[0];
+      if (out.length > size * size) break;
+    }
+    return out;
+  }
+
+  function go(d) {
+    if (state === 'clear') { if (performance.now() - clearAt > 500) newStage(stage + 1); return; }
+    if (state === 'ready') { state = 'play'; t0 = performance.now(); }
+    if (state !== 'play') return;
+    if (path.length || anim) { nextDir = d; return; }
+    const p = runPath(player.x, player.y, d);
+    if (!p.length) { bump(d); return; }
+    path = p;
+  }
+  let bumpT = 0, bumpD = null;
+  function bump(d) { bumpT = 0.15; bumpD = d; }
+
+  // ---------- 루프 ----------
+  const SPEED = 16; // 칸/초
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (state === 'play') {
+      elapsed = (now - t0) / 1000;
+      let move = dt * SPEED;
+      while (move > 0) {
+        if (!anim) {
+          if (!path.length) {
+            if (nextDir) { const d = nextDir; nextDir = null; const p = runPath(player.x, player.y, d); if (p.length) { path = p; continue; } bump(d); }
+            break;
+          }
+          const [nx, ny] = path.shift();
+          anim = { fx: player.x, fy: player.y, tx: nx, ty: ny, k: 0 };
+        }
+        const step = Math.min(move, 1 - anim.k); anim.k += step; move -= step;
+        player.px = anim.fx + (anim.tx - anim.fx) * anim.k;
+        player.py = anim.fy + (anim.ty - anim.fy) * anim.k;
+        if (anim.k >= 1) {
+          player.x = anim.tx; player.y = anim.ty; anim = null;
+          const lt = trail[trail.length - 1];
+          if (trail.length > 1 && trail[trail.length - 2][0] === player.x && trail[trail.length - 2][1] === player.y) trail.pop(); // 되돌아가면 흔적 지움
+          else if (lt[0] !== player.x || lt[1] !== player.y) trail.push([player.x, player.y]);
+          if (player.x === goal.x && player.y === goal.y) { win(); break; }
+        }
+      }
+    }
+    bumpT = Math.max(0, bumpT - dt);
+    sparks = sparks.filter(s => (s.life -= dt) > 0);
+    sparks.forEach(s => { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 400 * dt; });
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function win() {
+    state = 'clear'; clearAt = performance.now(); path = []; nextDir = null;
+    const key = String(size), prev = bests[key];
+    if (!prev || elapsed < prev) { bests[key] = Math.round(elapsed * 100) / 100; save('maze-best', bests); record = true; }
+    else record = false;
+    prog.stage = stage + 1; save('maze-progress', prog);
+    for (let i = 0; i < 60; i++) {
+      const a = Math.random() * Math.PI * 2, v = 100 + Math.random() * 300;
+      sparks.push({ x: W / 2, y: H / 2, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 150, life: 1 + Math.random() * 0.5, c: `hsl(${Math.random() * 360},90%,65%)` });
+    }
+  }
+
+  // ---------- 그리기 ----------
+  function layout() {
+    const top = 56, pad = 12;
+    const cs = Math.max(6, Math.floor(Math.min((W - pad * 2) / size, (H - top - pad - 30) / size)));
+    const mw = cs * size;
+    return { cs, ox: Math.floor((W - mw) / 2), oy: Math.floor(top + (H - top - 30 - mw) / 2) };
+  }
+  const fmt = s => s >= 60 ? `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}` : s.toFixed(2) + '초';
+
+  function draw() {
+    g.fillStyle = '#0f1724'; g.fillRect(0, 0, W, H);
+    const { cs, ox, oy } = layout();
+    const cx = c => ox + c * cs + cs / 2, cy = c => oy + c * cs + cs / 2;
+    g.fillStyle = '#162236'; g.fillRect(ox, oy, cs * size, cs * size);
+    // 흔적
+    g.strokeStyle = 'rgba(56,189,248,.45)'; g.lineWidth = Math.max(2, cs * 0.22); g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); trail.forEach(([x, y], i) => i ? g.lineTo(cx(x), cy(y)) : g.moveTo(cx(x), cy(y)));
+    g.lineTo(ox + player.px * cs + cs / 2, oy + player.py * cs + cs / 2); g.stroke();
+    // 출구
+    const gx = cx(goal.x), gy = cy(goal.y), pulse = 0.8 + Math.sin(performance.now() / 250) * 0.2;
+    g.fillStyle = `rgba(34,197,94,${0.35 * pulse})`; g.fillRect(ox + goal.x * cs, oy + goal.y * cs, cs, cs);
+    g.font = `${Math.floor(cs * 0.75)}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('🚩', gx, gy + 1);
+    // 벽
+    g.strokeStyle = '#94a3b8'; g.lineWidth = Math.max(1.5, cs * 0.1); g.lineCap = 'square';
+    g.beginPath();
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const c = cells[y][x], X = ox + x * cs, Y = oy + y * cs;
+      if (c & N) { g.moveTo(X, Y); g.lineTo(X + cs, Y); }
+      if (c & Wd) { g.moveTo(X, Y); g.lineTo(X, Y + cs); }
+      if (y === size - 1 && c & S) { g.moveTo(X, Y + cs); g.lineTo(X + cs, Y + cs); }
+      if (x === size - 1 && c & E) { g.moveTo(X + cs, Y); g.lineTo(X + cs, Y + cs); }
+    }
+    g.stroke();
+    // 플레이어
+    let px = ox + player.px * cs + cs / 2, py = oy + player.py * cs + cs / 2;
+    if (bumpT > 0 && bumpD) { const k = Math.sin(bumpT / 0.15 * Math.PI) * cs * 0.15; px += DIRS[bumpD][0] * k; py += DIRS[bumpD][1] * k; }
+    g.fillStyle = '#facc15'; g.beginPath(); g.arc(px, py, cs * 0.32, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#111'; g.beginPath(); g.arc(px - cs * 0.1, py - cs * 0.06, cs * 0.05, 0, 7); g.arc(px + cs * 0.1, py - cs * 0.06, cs * 0.05, 0, 7); g.fill();
+    // 어둠 모드
+    if (fog && state !== 'clear') {
+      const r = cs * 3.2;
+      const grd = g.createRadialGradient(px, py, r * 0.35, px, py, r);
+      grd.addColorStop(0, 'rgba(15,23,36,0)'); grd.addColorStop(1, 'rgba(15,23,36,1)');
+      g.fillStyle = grd; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#0f1724';
+      g.fillRect(0, 0, W, Math.max(0, py - r)); g.fillRect(0, py + r, W, H);
+      g.fillRect(0, py - r, Math.max(0, px - r), r * 2); g.fillRect(px + r, py - r, W, r * 2);
+      // 출구 위치 표시 (작은 화살표)
+      const a = Math.atan2(gy - py, gx - px);
+      if (Math.hypot(gx - px, gy - py) > r) {
+        g.save(); g.translate(px + Math.cos(a) * (r * 0.8), py + Math.sin(a) * (r * 0.8)); g.rotate(a);
+        g.fillStyle = 'rgba(34,197,94,.8)'; g.beginPath(); g.moveTo(8, 0); g.lineTo(-5, -6); g.lineTo(-5, 6); g.fill(); g.restore();
+      }
+    }
+    // HUD
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = 'bold 18px system-ui';
+    g.fillText(`스테이지 ${stage}`, 14, 30);
+    g.font = '13px system-ui'; g.fillStyle = '#94a3b8';
+    const b = bests[String(size)];
+    g.fillText(`${size}×${size} · ${fmt(elapsed)}${b ? ` · 최고 ${fmt(b)}` : ''}`, 14, 48);
+    g.textAlign = 'center'; g.font = '12px system-ui'; g.fillStyle = '#64748b';
+    g.fillText('방향키·WASD / 스와이프 · 갈림길까지 자동으로 달려요', W / 2, H - 10);
+    // 스파크
+    sparks.forEach(s => { g.globalAlpha = Math.min(1, s.life); g.fillStyle = s.c; g.fillRect(s.x - 3, s.y - 3, 6, 6); });
+    g.globalAlpha = 1;
+    // 오버레이 문구
+    if (state === 'ready' || state === 'clear') {
+      g.fillStyle = 'rgba(15,23,36,.75)'; g.fillRect(0, H / 2 - 64, W, 128);
+      g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = 'bold 26px system-ui';
+      if (state === 'ready') {
+        g.fillText(`🌀 스테이지 ${stage}`, W / 2, H / 2 - 12);
+        g.font = '14px system-ui'; g.fillStyle = '#cbd5e1';
+        g.fillText('움직이면 시작! 🚩 깃발까지 탈출하세요', W / 2, H / 2 + 20);
+      } else {
+        g.fillText(`탈출 성공! ${fmt(elapsed)}`, W / 2, H / 2 - 12);
+        g.font = '14px system-ui'; g.fillStyle = record ? '#facc15' : '#cbd5e1';
+        g.fillText(record ? '🏆 이 크기 최고 기록!  ·  아무 키나 눌러 다음 스테이지' : '아무 키나 / 탭해서 다음 스테이지', W / 2, H / 2 + 20);
+      }
+    }
+  }
+
+  // ---------- 입력 ----------
+  const KEYS = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+  addEventListener('keydown', e => {
+    if (e.code === 'KeyF') { toggleFog(); return; }
+    if (e.code === 'KeyR') { restart(); return; }
+    const d = KEYS[e.code];
+    if (d) { e.preventDefault(); go(d); }
+    else if (state === 'clear' && (e.code === 'Space' || e.code === 'Enter')) go('up');
+  });
+  let sw = null;
+  cv.addEventListener('pointerdown', e => { sw = { x: e.clientX, y: e.clientY }; });
+  cv.addEventListener('pointerup', e => {
+    if (!sw) return;
+    const dx = e.clientX - sw.x, dy = e.clientY - sw.y; sw = null;
+    if (state === 'clear') { go('up'); return; }
+    let vx = dx, vy = dy;
+    if (Math.hypot(dx, dy) < 20) { // 짧은 탭: 플레이어 기준 탭한 쪽으로
+      const { cs, ox, oy } = layout();
+      vx = e.clientX - (ox + player.px * cs + cs / 2); vy = e.clientY - (oy + player.py * cs + cs / 2);
+      if (Math.hypot(vx, vy) < cs * 0.5) return;
+    }
+    go(Math.abs(vx) > Math.abs(vy) ? (vx > 0 ? 'right' : 'left') : (vy > 0 ? 'down' : 'up'));
+  });
+  cv.addEventListener('pointercancel', () => { sw = null; });
+
+  const fogBtn = document.getElementById('fog');
+  function toggleFog() { fog = !fog; prog.fog = fog; save('maze-progress', prog); fogBtn.setAttribute('aria-pressed', fog); }
+  function restart() { newStage(stage, true); }
+  fogBtn.setAttribute('aria-pressed', fog);
+  fogBtn.onclick = e => { toggleFog(); e.currentTarget.blur(); };
+  document.getElementById('restart').onclick = e => { restart(); e.currentTarget.blur(); };
+
+  newStage(prog.stage || 1);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
