@@ -33,9 +33,21 @@
   resize();
 
   const COLORS = ['#ff5d73', '#ff9f43', '#feca57', '#1dd1a1', '#48dbfb', '#5f7cff', '#a55eea', '#ff6bcb'];
+  const BASE_W = 90, WIDE_W = 150, MAX_LIVES = 9, MAX_BALLS = 8;
+  const DROP_CHANCE = 0.15; // 벽돌을 깰 때 파워업이 나올 확률
+  // 파워업 종류 (weight가 클수록 자주 나옴)
+  const POWERS = {
+    wide:  { label: '↔ 넓게', color: '#2ecc71', weight: 30, desc: '패들 확대' },
+    multi: { label: '+1 공',  color: '#48dbfb', weight: 30, desc: '공 1개 추가' },
+    slow:  { label: '🐢 느리게', color: '#feca57', weight: 15, desc: '공 속도 감소' },
+    fire:  { label: '🔥 관통', color: '#ff6b3d', weight: 13, desc: '벽돌 관통' },
+    life:  { label: '❤ +1',  color: '#ff5d8f', weight: 12, desc: '목숨 1개 추가' }
+  };
+  const DURATION = { wide: 15 * 60, slow: 10 * 60, fire: 8 * 60 }; // 프레임 단위 (60 = 1초)
+
   let state = 'ready', score = 0, lives = 3, level = 1;
-  const paddle = { x: W / 2, y: H - 50, w: 90, h: 14 };
-  let ball, bricks, keys = {}, sparks = [];
+  const paddle = { x: W / 2, y: H - 50, w: BASE_W, h: 14 };
+  let balls = [], bricks, items = [], effects = {}, keys = {}, sparks = [], toasts = [];
 
   function makeLevel() {
     bricks = [];
@@ -45,16 +57,20 @@
       const hp = level >= 3 && r < Math.floor(level / 2) ? 2 : 1;
       bricks.push({ x: left + c * (bw + gap), y: 80 + r * (bh + gap), w: bw, h: bh, hp, color: COLORS[r % COLORS.length] });
     }
-    stickBall();
+    resetRound();
   }
-  function stickBall() {
-    ball = { x: paddle.x, y: paddle.y - 10, r: 8, vx: 0, vy: 0, stuck: true };
+  // 공 하나를 패들 위에 올려두고 효과·아이템 초기화
+  function resetRound() {
+    balls = [{ x: paddle.x, y: paddle.y - 10, r: 8, vx: 0, vy: 0, stuck: true }];
+    items = []; effects = {};
   }
+  const baseSpeed = () => 6 + level * 0.6;
   function launch() {
-    if (!ball.stuck) return;
-    const sp = 6 + level * 0.6;
+    const b = balls.find((x) => x.stuck);
+    if (!b) return;
+    const sp = baseSpeed();
     const a = -Math.PI / 2 + (Math.random() - 0.5) * 0.6;
-    ball.vx = Math.cos(a) * sp; ball.vy = Math.sin(a) * sp; ball.stuck = false;
+    b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp; b.stuck = false;
   }
   function newGame() { score = 0; lives = 3; level = 1; makeLevel(); state = 'play'; }
 
@@ -77,57 +93,108 @@
   addEventListener('keyup', (e) => { keys[e.code] = false; });
   document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') state = 'pause'; });
 
+  /* ---------- 파워업 ---------- */
+  function dropItem(x, y) {
+    if (Math.random() >= DROP_CHANCE) return;
+    const total = Object.values(POWERS).reduce((s, p) => s + p.weight, 0);
+    let r = Math.random() * total, type = 'wide';
+    for (const [k2, p] of Object.entries(POWERS)) { if ((r -= p.weight) < 0) { type = k2; break; } }
+    items.push({ x, y, type, vy: 2.3 });
+  }
+
+  function applyPower(type) {
+    if (type === 'life') lives = Math.min(MAX_LIVES, lives + 1);
+    else if (type === 'multi') {
+      const src = balls.find((b) => !b.stuck) || balls[0];
+      if (balls.length < MAX_BALLS) {
+        const sp = Math.max(baseSpeed(), Math.hypot(src.vx, src.vy));
+        const a = -Math.PI / 2 + (Math.random() < 0.5 ? -0.6 : 0.6);
+        const nb = src.stuck
+          ? { x: paddle.x, y: paddle.y - 10, r: 8 }
+          : { x: src.x, y: src.y, r: 8 };
+        balls.push({ ...nb, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, stuck: false });
+      }
+    } else effects[type] = DURATION[type]; // 같은 효과를 또 먹으면 시간이 다시 채워짐
+    score += 15;
+    toasts.push({ text: POWERS[type].desc + '!', color: POWERS[type].color, life: 1 });
+    for (let n = 0; n < 14; n++) sparks.push({ x: paddle.x, y: paddle.y, vx: (Math.random() - .5) * 7, vy: -Math.random() * 5, life: 1, c: POWERS[type].color });
+  }
+
+  /* ---------- 업데이트 ---------- */
   function update(dt) {
     if (state !== 'play') return;
+    for (const e in effects) { effects[e] -= dt; if (effects[e] <= 0) delete effects[e]; }
+    // 패들 폭은 부드럽게 변함
+    const targetW = effects.wide ? WIDE_W : BASE_W;
+    paddle.w += (targetW - paddle.w) * Math.min(1, 0.15 * dt);
+
     if (keys.ArrowLeft || keys.KeyA) paddle.x -= 9 * dt;
     if (keys.ArrowRight || keys.KeyD) paddle.x += 9 * dt;
     paddle.x = Math.max(paddle.w / 2, Math.min(W - paddle.w / 2, paddle.x));
 
-    if (ball.stuck) { ball.x = paddle.x; ball.y = paddle.y - ball.r - 1; return; }
+    const speedMul = effects.slow ? 0.6 : 1;
+    for (const ball of balls) {
+      if (ball.stuck) { ball.x = paddle.x; ball.y = paddle.y - ball.r - 1; continue; }
+      // 터널링 방지를 위해 작은 단계로 나누어 이동
+      const steps = Math.ceil(Math.hypot(ball.vx, ball.vy) * speedMul * dt / 4);
+      for (let i = 0; i < steps; i++) {
+        ball.x += ball.vx * speedMul * dt / steps;
+        ball.y += ball.vy * speedMul * dt / steps;
+        if (ball.x < ball.r) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+        if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); }
+        if (ball.y < ball.r) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
 
-    // 터널링 방지를 위해 작은 단계로 나누어 이동
-    const steps = Math.ceil(Math.hypot(ball.vx, ball.vy) * dt / 4);
-    for (let i = 0; i < steps; i++) {
-      ball.x += ball.vx * dt / steps;
-      ball.y += ball.vy * dt / steps;
-      if (ball.x < ball.r) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
-      if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); }
-      if (ball.y < ball.r) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+        // 패들
+        if (ball.vy > 0 && ball.y + ball.r >= paddle.y && ball.y + ball.r <= paddle.y + paddle.h + 8 &&
+            ball.x >= paddle.x - paddle.w / 2 - ball.r && ball.x <= paddle.x + paddle.w / 2 + ball.r) {
+          const hit = (ball.x - paddle.x) / (paddle.w / 2);
+          const sp = Math.min(13, Math.hypot(ball.vx, ball.vy) * 1.01);
+          const a = -Math.PI / 2 + Math.max(-1, Math.min(1, hit)) * 1.05;
+          ball.vx = Math.cos(a) * sp; ball.vy = Math.sin(a) * sp;
+          ball.y = paddle.y - ball.r;
+        }
 
-      // 패들
-      if (ball.vy > 0 && ball.y + ball.r >= paddle.y && ball.y + ball.r <= paddle.y + paddle.h + 8 &&
-          ball.x >= paddle.x - paddle.w / 2 - ball.r && ball.x <= paddle.x + paddle.w / 2 + ball.r) {
-        const hit = (ball.x - paddle.x) / (paddle.w / 2);
-        const sp = Math.min(13, Math.hypot(ball.vx, ball.vy) * 1.01);
-        const a = -Math.PI / 2 + Math.max(-1, Math.min(1, hit)) * 1.05;
-        ball.vx = Math.cos(a) * sp; ball.vy = Math.sin(a) * sp;
-        ball.y = paddle.y - ball.r;
-      }
-
-      // 벽돌
-      for (const b of bricks) {
-        if (b.hp <= 0) continue;
-        const cx = Math.max(b.x, Math.min(ball.x, b.x + b.w));
-        const cy = Math.max(b.y, Math.min(ball.y, b.y + b.h));
-        if ((ball.x - cx) ** 2 + (ball.y - cy) ** 2 > ball.r ** 2) continue;
-        const ox = Math.min(ball.x + ball.r - b.x, b.x + b.w - (ball.x - ball.r));
-        const oy = Math.min(ball.y + ball.r - b.y, b.y + b.h - (ball.y - ball.r));
-        if (ox < oy) ball.vx = ball.x < b.x + b.w / 2 ? -Math.abs(ball.vx) : Math.abs(ball.vx);
-        else ball.vy = ball.y < b.y + b.h / 2 ? -Math.abs(ball.vy) : Math.abs(ball.vy);
-        b.hp--;
-        score += b.hp <= 0 ? 10 : 5;
-        for (let n = 0; n < 8; n++) sparks.push({ x: cx, y: cy, vx: (Math.random() - .5) * 6, vy: (Math.random() - .5) * 6, life: 1, c: b.color });
-        break;
+        // 벽돌
+        for (const b of bricks) {
+          if (b.hp <= 0) continue;
+          const cx = Math.max(b.x, Math.min(ball.x, b.x + b.w));
+          const cy = Math.max(b.y, Math.min(ball.y, b.y + b.h));
+          if ((ball.x - cx) ** 2 + (ball.y - cy) ** 2 > ball.r ** 2) continue;
+          if (effects.fire) {
+            b.hp = 0; // 관통: 튕기지 않고 그대로 부숨
+          } else {
+            const ox = Math.min(ball.x + ball.r - b.x, b.x + b.w - (ball.x - ball.r));
+            const oy = Math.min(ball.y + ball.r - b.y, b.y + b.h - (ball.y - ball.r));
+            if (ox < oy) ball.vx = ball.x < b.x + b.w / 2 ? -Math.abs(ball.vx) : Math.abs(ball.vx);
+            else ball.vy = ball.y < b.y + b.h / 2 ? -Math.abs(ball.vy) : Math.abs(ball.vy);
+            b.hp--;
+          }
+          score += b.hp <= 0 ? 10 : 5;
+          if (b.hp <= 0) dropItem(b.x + b.w / 2, b.y + b.h / 2);
+          for (let n = 0; n < 8; n++) sparks.push({ x: cx, y: cy, vx: (Math.random() - .5) * 6, vy: (Math.random() - .5) * 6, life: 1, c: effects.fire ? '#ff9f43' : b.color });
+          if (!effects.fire) break;
+        }
       }
     }
 
-    if (ball.y - ball.r > H) {
+    // 떨어지는 아이템
+    for (const it of items) {
+      it.y += it.vy * dt;
+      if (it.y + 9 >= paddle.y && it.y - 9 <= paddle.y + paddle.h && Math.abs(it.x - paddle.x) <= paddle.w / 2 + 22) {
+        it.got = true; applyPower(it.type);
+      }
+    }
+    items = items.filter((it) => !it.got && it.y < H + 20);
+
+    // 바닥으로 떨어진 공 제거, 모두 떨어지면 목숨 감소
+    balls = balls.filter((b) => b.y - b.r <= H);
+    if (!balls.length) {
       lives--;
       if (navigator.vibrate) navigator.vibrate(120);
       if (lives <= 0) {
         state = 'over';
         if (score > best) { best = score; localStorage.setItem(BEST_KEY, best); }
-      } else stickBall();
+      } else resetRound();
     }
     if (bricks.every((b) => b.hp <= 0)) {
       state = 'clear';
@@ -155,20 +222,57 @@
     sparks = sparks.filter((s) => s.life > 0);
     ctx.globalAlpha = 1;
 
+    // 아이템 캡슐
+    for (const it of items) {
+      const p = POWERS[it.type];
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color; ctx.shadowBlur = 10;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(it.x - 30, it.y - 10, 60, 20, 10) : ctx.rect(it.x - 30, it.y - 10, 60, 20); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#0c1022'; ctx.font = 'bold 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(p.label, it.x, it.y + 1);
+      ctx.textBaseline = 'alphabetic';
+    }
+
     // 패들 & 공
-    ctx.fillStyle = '#e8ecff';
-    ctx.shadowColor = '#7f9bff'; ctx.shadowBlur = 14;
+    ctx.fillStyle = effects.wide ? '#c8ffd9' : '#e8ecff';
+    ctx.shadowColor = effects.wide ? '#2ecc71' : '#7f9bff'; ctx.shadowBlur = 14;
     ctx.beginPath(); ctx.roundRect ? ctx.roundRect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h, 7) : ctx.rect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h); ctx.fill();
-    if (ball) { ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); }
+    for (const ball of balls) {
+      ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+      ctx.fillStyle = effects.fire ? '#ffb347' : '#fff';
+      ctx.shadowColor = effects.fire ? '#ff6b3d' : '#7f9bff';
+      ctx.fill();
+    }
     ctx.shadowBlur = 0;
 
     // HUD
     ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui, sans-serif';
     ctx.textAlign = 'left'; ctx.fillText(`점수 ${score}`, 14, 30);
     ctx.textAlign = 'center'; ctx.fillText(`레벨 ${level}`, W / 2, 30);
-    ctx.textAlign = 'right'; ctx.fillText('❤'.repeat(Math.max(0, lives)), W - 14, 30);
+    ctx.textAlign = 'right'; ctx.fillText(lives > 5 ? `❤ ×${lives}` : '❤'.repeat(Math.max(0, lives)), W - 14, 30);
     ctx.font = '13px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.6)';
     ctx.textAlign = 'left'; ctx.fillText(`최고 ${best}`, 14, 50);
+    // 남은 효과 시간
+    let ex = W - 14;
+    ctx.textAlign = 'right';
+    for (const [e, left] of Object.entries(effects)) {
+      const t = `${POWERS[e].label} ${Math.ceil(left / 60)}초`;
+      ctx.fillStyle = POWERS[e].color; ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.fillText(t, ex, 50);
+      ex -= ctx.measureText(t).width + 10;
+    }
+    if (balls.length > 1) { ctx.fillStyle = '#48dbfb'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center'; ctx.fillText(`공 ${balls.length}개`, W / 2, 50); }
+
+    // 파워업 획득 알림
+    for (const t of toasts) {
+      t.life -= 0.02 * dt;
+      ctx.globalAlpha = Math.max(0, t.life);
+      ctx.fillStyle = t.color; ctx.font = '900 22px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(t.text, W / 2, H - 110 - (1 - t.life) * 40);
+    }
+    toasts = toasts.filter((t) => t.life > 0);
+    ctx.globalAlpha = 1;
 
     const msg = {
       ready: ['🧱 벽돌깨기', '마우스/손가락으로 패들 이동 · 탭/스페이스로 발사', '시작하려면 누르세요'],
@@ -177,12 +281,17 @@
       pause: ['일시정지', '', '계속하려면 누르세요']
     }[state];
     if (msg) {
-      ctx.fillStyle = 'rgba(12,16,34,.75)'; ctx.fillRect(0, H / 2 - 110, W, 200);
+      ctx.fillStyle = 'rgba(12,16,34,.75)'; ctx.fillRect(0, H / 2 - 110, W, state === 'ready' ? 250 : 200);
       ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
       ctx.font = '900 36px system-ui, sans-serif'; ctx.fillText(msg[0], W / 2, H / 2 - 40);
       ctx.font = '16px system-ui, sans-serif'; ctx.fillText(msg[1], W / 2, H / 2);
       ctx.font = 'bold 18px system-ui, sans-serif'; ctx.fillText(msg[2], W / 2, H / 2 + 50);
-    } else if (ball && ball.stuck) {
+      if (state === 'ready') {
+        ctx.font = '13px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.75)';
+        ctx.fillText('벽돌을 깨면 가끔 파워업이 떨어져요! 패들로 받으세요', W / 2, H / 2 + 85);
+        ctx.fillText('↔ 넓게 · +1 공 · 🐢 느리게 · 🔥 관통 · ❤ +1', W / 2, H / 2 + 108);
+      }
+    } else if (balls.some((b) => b.stuck)) {
       ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.font = '15px system-ui, sans-serif';
       ctx.fillText('탭 또는 스페이스로 발사', W / 2, H / 2 + 120);
     }
