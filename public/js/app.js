@@ -173,6 +173,10 @@
   async function renderHome() {
     const mine = await HubDB.listGames().catch(() => []);
     app.innerHTML = `
+      <div class="offline-banner" id="offlineBanner" hidden>
+        <div class="offline-icon">📴</div>
+        <div><b>지금은 오프라인이에요</b><br><small>인터넷이 없어도 기본 게임과 이 기기에 저장된 내 게임은 모두 플레이할 수 있어요.</small></div>
+      </div>
       <section class="hero">
         <h1>인터넷 없이 혼자 즐기는 게임</h1>
         <p>한 번 접속해 두면 비행기 안, 지하철, 와이파이 없는 곳에서도 플레이할 수 있어요.<br>
@@ -218,18 +222,8 @@
     if (Sync && sync.user && sync.phase !== 'sync' && Date.now() - (sync.lastSync || 0) > 60000) Sync.syncAll();
 
     // 오프라인 준비 상태
-    const status = document.getElementById('status');
-    if (!swSupported) {
-      status.className = 'status warn';
-      status.innerHTML = '<span class="dot"></span> 이 브라우저는 오프라인 모드를 지원하지 않아요';
-    } else {
-      swReady().then((ok) => {
-        status.className = ok ? 'status ok' : 'status warn';
-        status.innerHTML = ok
-          ? '<span class="dot"></span> 오프라인 플레이 준비 완료'
-          : '<span class="dot"></span> 오프라인 준비 중… 잠시 후 새로고침해 주세요';
-      });
-    }
+    updateStatus();
+    if (swSupported && swState === null) swReady().then((ok) => { swState = ok; updateStatus(); });
     if (navigator.storage && navigator.storage.estimate) {
       navigator.storage.estimate().then(({ usage, quota }) => {
         const el = document.getElementById('storage');
@@ -237,6 +231,33 @@
       });
     }
   }
+
+  /* ---------- 온라인/오프라인 표시 (홈) ---------- */
+  let swState = null; // null: 확인 중, true: 오프라인 준비 완료, false: 준비 안 됨
+  function updateStatus() {
+    const status = document.getElementById('status');
+    const banner = document.getElementById('offlineBanner');
+    if (!status) return;
+    const offline = !navigator.onLine;
+    if (banner) banner.hidden = !offline;
+    let cls, text;
+    if (offline) {
+      cls = 'offline';
+      text = swSupported ? '오프라인 모드로 실행 중' : '오프라인 상태예요';
+    } else if (!swSupported) {
+      cls = 'warn'; text = '온라인 · 이 브라우저는 오프라인 모드를 지원하지 않아요';
+    } else if (swState === null) {
+      cls = ''; text = '온라인 · 오프라인 준비 확인 중…';
+    } else if (swState) {
+      cls = 'ok'; text = '온라인 · 오프라인 플레이 준비 완료';
+    } else {
+      cls = 'warn'; text = '온라인 · 오프라인 준비 중… 잠시 후 새로고침해 주세요';
+    }
+    status.className = `status ${cls}`;
+    status.innerHTML = `<span class="dot"></span> ${text}`;
+  }
+  addEventListener('online', updateStatus);
+  addEventListener('offline', updateStatus);
 
   /* ---------- 플레이 ---------- */
   async function renderPlay(id) {

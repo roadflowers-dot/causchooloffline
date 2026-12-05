@@ -4,7 +4,7 @@
 // 사이트 파일을 바꿔 다시 배포할 때는 VERSION 을 올려 주세요.
 importScripts('/js/db.js');
 
-const VERSION = 'v7';
+const VERSION = 'v8';
 const CACHE = `offline-hub-${VERSION}`;
 const ASSETS = [
   '/', '/index.html', '/css/style.css', '/js/app.js', '/js/db.js', '/js/zip.js', '/js/sync.js',

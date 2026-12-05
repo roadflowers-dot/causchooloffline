@@ -136,6 +136,12 @@ summary { cursor: pointer; font-weight: 700; }
 .status .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
 .status.ok { color: var(--ok); } .status.ok .dot { background: var(--ok); }
 .status.warn { color: #b45309; } .status.warn .dot { background: #f59e0b; }
+.status.offline { color: #fff; background: #475569; } .status.offline .dot { background: #fbbf24; animation: blink 1.6s infinite; }
+@keyframes blink { 50% { opacity: .3; } }
+.offline-banner { display: flex; align-items: center; gap: .8rem; margin: .4rem 0 0; padding: .85rem 1rem; border-radius: var(--radius); background: linear-gradient(135deg, #334155, #475569); color: #fff; box-shadow: var(--shadow); }
+.offline-banner[hidden] { display: none; }
+.offline-banner small { color: #e2e8f0; }
+.offline-icon { font-size: 1.8rem; flex: none; }
 .search { margin: .5rem 0 0; }
 .section-title { margin: 1.6rem 0 .7rem; font-size: 1.15rem; }
 .section-title small { font-weight: 500; }
