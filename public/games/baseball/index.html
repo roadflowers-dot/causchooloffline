@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>숫자 야구</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #0f3d2e; color: #eafff4; font-family: system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  .wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 14px 10px 20px; max-width: 460px; margin: 0 auto; }
+  .bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 8px 14px; background: #1d5a44; color: #eafff4; cursor: pointer; touch-action: manipulation; }
+  button.active { background: #f2c94c; color: #2a2200; }
+  .info { font-size: 14px; opacity: .85; text-align: center; }
+  .slots { display: flex; gap: 10px; }
+  .slot { width: 56px; height: 66px; border-radius: 12px; background: #fff; color: #0f3d2e; display: grid; place-items: center; font-size: 34px; font-weight: 900; box-shadow: inset 0 -4px 0 #d6e7df; }
+  .slot.cur { outline: 3px solid #f2c94c; }
+  .keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; width: 100%; }
+  .keys button { font-size: 22px; padding: 12px 0; background: #e8f5ee; color: #0f3d2e; }
+  .keys button.used { opacity: .35; }
+  .keys button.out { background: #6b7f76; color: #c9d6cf; text-decoration: line-through; }
+  .actions { display: grid; grid-template-columns: 1fr 2fr; gap: 6px; width: 100%; }
+  .actions .go { background: #f2c94c; color: #2a2200; font-size: 18px; }
+  .log { width: 100%; display: flex; flex-direction: column; gap: 6px; }
+  .row { display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,.08); border-radius: 10px; padding: 7px 12px; }
+  .row .n { width: 26px; opacity: .6; font-size: 13px; }
+  .row .g { font-size: 22px; font-weight: 900; letter-spacing: 6px; flex: 1; }
+  .row .r { font-weight: 800; }
+  .s { color: #6ee7a8; } .b { color: #f2c94c; } .o { color: #ff8a80; }
+  .msg { min-height: 24px; font-weight: 800; text-align: center; font-size: 17px; }
+  .help { font-size: 13px; opacity: .75; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar" id="levels"><button data-n="3">3자리</button><button data-n="4">4자리</button></div>
+  <div class="info" id="info"></div>
+  <div class="slots" id="slots"></div>
+  <div class="keys" id="keys"></div>
+  <div class="actions"><button id="del">⌫ 지우기</button><button class="go" id="go">던지기 ⚾</button></div>
+  <div class="msg" id="msg"></div>
+  <div class="log" id="log"></div>
+  <details class="help">
+    <summary>규칙 · 메모 기능</summary>
+    컴퓨터가 서로 다른 숫자로 된 비밀 숫자를 정해요. 숫자를 추측하면 힌트를 줘요.<br>
+    <b class="s">S(스트라이크)</b>: 숫자와 자리 모두 맞음 · <b class="b">B(볼)</b>: 숫자는 있지만 자리가 다름 · <b class="o">OUT</b>: 맞는 숫자가 하나도 없음<br>
+    숫자 버튼을 <b>길게 누르면</b>(컴퓨터는 우클릭) 확실히 아닌 숫자로 표시해 둘 수 있어요.
+  </details>
+  <div class="bar"><button id="newGame">🔄 새 게임</button><button id="giveup">🏳️ 정답 보기</button></div>
+</div>
+<script>
+(() => {
+  const MAX_TRIES = 10;
+  let N = +localStorage.getItem('baseball-n') || 3;
+  let secret, guess, tries, over, outs;
+  const $ = (id) => document.getElementById(id);
+
+  function newGame(n = N) {
+    N = n; localStorage.setItem('baseball-n', N);
+    document.querySelectorAll('#levels button').forEach((b) => b.classList.toggle('active', +b.dataset.n === N));
+    const d = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    for (let i = 9; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [d[i], d[j]] = [d[j], d[i]]; }
+    secret = d.slice(0, N);
+    guess = []; tries = []; over = false; outs = new Set();
+    $('log').innerHTML = ''; $('msg').textContent = '';
+    const best = JSON.parse(localStorage.getItem('baseball-best') || '{}')[N];
+    $('info').textContent = `서로 다른 ${N}개의 숫자를 ${MAX_TRIES}번 안에 맞혀 보세요!${best ? ` (최고 기록 ${best}번)` : ''}`;
+    render();
+  }
+
+  function render() {
+    $('slots').innerHTML = Array.from({ length: N }, (_, i) => `<div class="slot ${i === guess.length && !over ? 'cur' : ''}">${guess[i] ?? ''}</div>`).join('');
+    $('keys').innerHTML = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((d) => `<button data-d="${d}" class="${guess.includes(d) ? 'used' : ''} ${outs.has(d) ? 'out' : ''}">${d}</button>`).join('');
+  }
+
+  function press(d) {
+    if (over || guess.includes(d) || guess.length >= N) return;
+    guess.push(d); render();
+  }
+  function del() { if (!over) { guess.pop(); render(); } }
+
+  function throwBall() {
+    if (over) return;
+    if (guess.length < N) { $('msg').textContent = `숫자 ${N}개를 골라 주세요.`; return; }
+    let s = 0, b = 0;
+    guess.forEach((d, i) => { if (secret[i] === d) s++; else if (secret.includes(d)) b++; });
+    tries.push({ g: guess.slice(), s, b });
+    const res = s === N ? `<span class="s">${N}S 🎉</span>` : s + b === 0 ? '<span class="o">OUT</span>' : `${s ? `<span class="s">${s}S</span> ` : ''}${b ? `<span class="b">${b}B</span>` : ''}`;
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = `<span class="n">${tries.length}</span><span class="g">${guess.join('')}</span><span class="r">${res}</span>`;
+    $('log').prepend(row);
+    guess = [];
+    $('msg').textContent = '';
+    if (s === N) {
+      over = true;
+      const best = JSON.parse(localStorage.getItem('baseball-best') || '{}');
+      const rec = !best[N] || tries.length < best[N];
+      if (rec) { best[N] = tries.length; localStorage.setItem('baseball-best', JSON.stringify(best)); }
+      $('msg').textContent = `🎉 정답! ${tries.length}번 만에 맞혔어요${rec ? ' · 최고 기록!' : ''}`;
+    } else if (tries.length >= MAX_TRIES) {
+      over = true;
+      $('msg').textContent = `😢 기회를 모두 썼어요. 정답은 ${secret.join('')}`;
+    } else {
+      $('msg').textContent = `남은 기회 ${MAX_TRIES - tries.length}번`;
+    }
+    render();
+  }
+
+  // 숫자 버튼: 짧게 = 입력, 길게/우클릭 = '아닌 숫자' 표시
+  let lp = null, longDone = false;
+  $('keys').addEventListener('contextmenu', (e) => e.preventDefault());
+  $('keys').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('[data-d]'); if (!b) return;
+    const d = +b.dataset.d; longDone = false;
+    if (e.button === 2) { toggleOut(d); longDone = true; return; }
+    lp = setTimeout(() => { longDone = true; toggleOut(d); if (navigator.vibrate) navigator.vibrate(20); }, 450);
+  });
+  $('keys').addEventListener('pointerup', (e) => {
+    clearTimeout(lp);
+    const b = e.target.closest('[data-d]'); if (!b || longDone || e.button === 2) return;
+    press(+b.dataset.d);
+  });
+  $('keys').addEventListener('pointerleave', () => clearTimeout(lp));
+  function toggleOut(d) { outs.has(d) ? outs.delete(d) : outs.add(d); render(); }
+
+  $('del').onclick = del;
+  $('go').onclick = throwBall;
+  $('newGame').onclick = () => newGame();
+  $('giveup').onclick = () => { if (over) return; over = true; $('msg').textContent = `정답은 ${secret.join('')} 이었어요.`; render(); };
+  $('levels').onclick = (e) => { const b = e.target.closest('[data-n]'); if (b) newGame(+b.dataset.n); };
+  addEventListener('keydown', (e) => {
+    const m = e.code.match(/^(?:Digit|Numpad)([0-9])$/);
+    if (m) press(+m[1]);
+    else if (e.code === 'Backspace') del();
+    else if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); over ? newGame() : throwBall(); }
+  });
+  newGame();
+})();
+</script>
+</body>
+</html>

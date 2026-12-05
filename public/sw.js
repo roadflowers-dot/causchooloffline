@@ -4,14 +4,15 @@
 // 사이트 파일을 바꿔 다시 배포할 때는 VERSION 을 올려 주세요.
 importScripts('/js/db.js');
 
-const VERSION = 'v5';
+const VERSION = 'v6';
 const CACHE = `offline-hub-${VERSION}`;
 const ASSETS = [
   '/', '/index.html', '/css/style.css', '/js/app.js', '/js/db.js', '/js/zip.js', '/js/sync.js',
   '/vendor/firebase/firebase-app.js', '/vendor/firebase/firebase-auth.js', '/vendor/firebase/firebase-firestore-lite.js',
   '/manifest.webmanifest', '/icon.svg',
   '/games/runner/index.html', '/games/snake/index.html', '/games/breakout/index.html', '/games/mines/index.html',
-  '/games/shooter/index.html', '/games/sudoku/index.html', '/games/omok/index.html', '/games/slide/index.html', '/games/memory/index.html'
+  '/games/shooter/index.html', '/games/sudoku/index.html', '/games/omok/index.html', '/games/slide/index.html', '/games/memory/index.html',
+  '/games/racer/index.html', '/games/solitaire/index.html', '/games/mole/index.html', '/games/baseball/index.html'
 ];
 
 self.addEventListener('install', (e) => {

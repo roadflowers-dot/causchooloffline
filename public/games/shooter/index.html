@@ -30,6 +30,7 @@
   addEventListener('resize', resize); resize();
 
   const stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, z: Math.random() * 2 + 0.5 }));
+  const MAX_SHOTS = 10; // 파워업 최대 발사 수
   let state = 'ready', ship, bullets, enemies, shots, items, parts, score, lives, time, spawnT, fireT, power, shield, inv, shake;
   const keys = {};
   let target = null; // 손가락/마우스 목표 위치
@@ -129,8 +130,12 @@
     fireT -= dt;
     if (fireT <= 0) {
       fireT = 9;
-      const ways = power >= 2 ? [-0.18, 0, 0.18] : power === 1 ? [-0.06, 0.06] : [0];
-      ways.forEach((a) => bullets.push({ x: ship.x + a * 60, y: ship.y - 18, vx: Math.sin(a) * 12, vy: -Math.cos(a) * 12 }));
+      const n = power + 1;                          // 1 ~ 10발
+      const spread = Math.min(1.1, 0.12 * (n - 1)); // 많을수록 부채꼴로 넓게
+      for (let w = 0; w < n; w++) {
+        const a = n === 1 ? 0 : -spread / 2 + spread * w / (n - 1);
+        bullets.push({ x: ship.x + a * 40, y: ship.y - 18, vx: Math.sin(a) * 12, vy: -Math.cos(a) * 12 });
+      }
     }
     bullets.forEach((b) => { b.x += b.vx * dt; b.y += b.vy * dt; });
     bullets = bullets.filter((b) => b.y > -20 && b.x > -20 && b.x < W + 20);
@@ -160,7 +165,7 @@
           if (e.hp <= 0) {
             e.dead = true; score += e.pts;
             boom(e.x, e.y, e.t === 'rock' ? '#c9a27a' : e.t === 'ufo' ? '#7dff9a' : '#ff6b9a', e.t === 'rock' ? 14 : 22);
-            if (Math.random() < (e.t === 'ufo' ? 0.35 : 0.07)) items.push({ x: e.x, y: e.y, t: Math.random() < 0.6 ? 'P' : 'S' });
+            if (Math.random() < (e.t === 'ufo' ? 0.4 : 0.1)) items.push({ x: e.x, y: e.y, t: Math.random() < 0.6 ? 'P' : 'S' });
           }
           break;
         }
@@ -180,7 +185,7 @@
       it.y += 1.8 * dt;
       if ((it.x - ship.x) ** 2 + (it.y - ship.y) ** 2 < 30 ** 2) {
         it.dead = true;
-        if (it.t === 'P') power = Math.min(2, power + 1); else shield = 1;
+        if (it.t === 'P') power = Math.min(MAX_SHOTS - 1, power + 1); else shield = 1;
         score += 20;
       }
     }
@@ -255,7 +260,7 @@
     ctx.fillText(`최고 ${best}`, 14, 52);
     ctx.textAlign = 'right'; ctx.font = '18px system-ui'; ctx.fillStyle = '#ff6b8a';
     ctx.fillText('♥'.repeat(Math.max(0, lives)), W - 14, 32);
-    if (power) { ctx.fillStyle = '#ffcf3f'; ctx.font = '13px system-ui'; ctx.fillText(`파워 ${power + 1}`, W - 14, 52); }
+    if (power) { ctx.fillStyle = '#ffcf3f'; ctx.font = '13px system-ui'; ctx.fillText(power + 1 >= MAX_SHOTS ? `파워 MAX (${MAX_SHOTS}발)` : `파워 ${power + 1}/${MAX_SHOTS}`, W - 14, 52); }
 
     const msg = {
       ready: ['🚀 별똥별 슈터', '드래그 · 마우스 · 방향키로 이동 (자동 발사)', 'P: 파워업 · S: 방어막', '시작하려면 누르세요'],

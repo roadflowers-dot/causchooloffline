@@ -11,7 +11,11 @@
     { id: 'sudoku', title: '스도쿠', emoji: '🧩', description: '매번 새로 만들어지는 숫자 퍼즐. 메모·힌트·되돌리기 지원, 진행 상황 자동 저장.', controls: '칸 선택 후 숫자 입력 · 키보드 1~9 · N: 메모' },
     { id: 'omok', title: '오목', emoji: '⚫', description: '컴퓨터와 겨루는 오목. 가로·세로·대각선으로 5개를 먼저 이으면 승리!', controls: '빈 교차점을 눌러 돌 놓기 · 무르기 가능' },
     { id: 'slide', title: '슬라이드 퍼즐', emoji: '🔢', description: '빈칸으로 숫자 조각을 밀어 1부터 순서대로 맞추세요. 3×3 · 4×4 · 5×5.', controls: '조각 누르기 · 방향키' },
-    { id: 'memory', title: '짝 맞추기', emoji: '🃏', description: '카드를 두 장씩 뒤집어 같은 그림을 찾는 기억력 게임.', controls: '카드를 눌러 뒤집기' }
+    { id: 'memory', title: '짝 맞추기', emoji: '🃏', description: '카드를 두 장씩 뒤집어 같은 그림을 찾는 기억력 게임.', controls: '카드를 눌러 뒤집기' },
+    { id: 'racer', title: '도로 질주', emoji: '🏎️', description: '차선을 바꿔 달리는 차들을 피하고 코인을 모으세요. 니트로(N)를 먹으면 순간 가속!', controls: '화면 왼쪽/오른쪽 탭 · 방향키' },
+    { id: 'solitaire', title: '솔리테어', emoji: '🂡', description: '혼자 하는 고전 카드 게임(클론다이크). 한 장/세 장 뽑기, 되돌리기, 자동 완성 지원.', controls: '카드 탭: 자동 이동 · 드래그로 옮기기' },
+    { id: 'mole', title: '두더지 잡기', emoji: '🔨', description: '30초 동안 튀어나오는 두더지를 잡으세요. 황금 두더지는 보너스, 폭탄은 조심!', controls: '두더지 탭 · 키보드 숫자 1~9' },
+    { id: 'baseball', title: '숫자 야구', emoji: '⚾', description: '숨겨진 숫자를 스트라이크·볼 힌트로 10번 안에 맞히는 추리 게임. 3자리 · 4자리.', controls: '숫자 선택 후 던지기 · 길게 누르면 아닌 숫자 표시' }
   ].map((g) => ({ ...g, builtin: true, src: `/games/${g.id}/index.html` }));
 
   const app = document.getElementById('app');

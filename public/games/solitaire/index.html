@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>솔리테어</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: radial-gradient(circle at 50% 30%, #1f7a4d, #0f4d2f); color: #eafff2; font-family: system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 10px 8px 24px; }
+  .bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; align-items: center; margin-bottom: 8px; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 7px 12px; background: rgba(255,255,255,.15); color: #fff; cursor: pointer; touch-action: manipulation; }
+  button.active { background: #ffd166; color: #3b2a00; }
+  .stats { display: flex; gap: 16px; justify-content: center; font-size: 14px; margin-bottom: 8px; opacity: .9; }
+  .table { position: relative; touch-action: none; }
+  .slot { position: absolute; border-radius: 8px; border: 2px dashed rgba(255,255,255,.28); box-sizing: border-box; display: grid; place-items: center; color: rgba(255,255,255,.35); font-size: 22px; }
+  .card { position: absolute; border-radius: 8px; box-sizing: border-box; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); cursor: pointer; overflow: hidden; }
+  .card.down { background: repeating-linear-gradient(45deg, #2f5fd0 0 6px, #2a54ba 6px 12px); border: 3px solid #fff; cursor: default; }
+  .card .rk { position: absolute; left: 6%; top: 3%; font-weight: 800; line-height: 1; font-size: var(--f); text-align: center; }
+  .card .rk small { display: block; font-size: .85em; }
+  .card .big { position: absolute; right: 8%; bottom: 4%; font-size: calc(var(--f) * 1.9); line-height: 1; }
+  .card.red { color: #d62839; } .card.black { color: #1b1f2a; }
+  .card.drag { box-shadow: 0 10px 20px rgba(0,0,0,.4); z-index: 999 !important; transition: none !important; }
+  .card.hint { outline: 3px solid #ffd166; }
+  .anim .card:not(.drag) { transition: left .16s ease, top .16s ease; }
+  .msg { text-align: center; font-weight: 800; min-height: 24px; margin-top: 10px; font-size: 17px; }
+  .help { text-align: center; font-size: 12px; opacity: .7; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <button data-draw="1">한 장 뽑기</button><button data-draw="3">세 장 뽑기</button>
+    <button id="newGame">🔄 새 게임</button><button id="undo">↶ 되돌리기</button><button id="auto" hidden>⚡ 자동 완성</button>
+  </div>
+  <div class="stats"><span>이동 <b id="moves">0</b></span><span>시간 <b id="time">0:00</b></span><span id="bestEl"></span></div>
+  <div class="table" id="table"></div>
+  <div class="msg" id="msg"></div>
+  <div class="help">카드를 누르면 갈 수 있는 곳으로 자동 이동 · 끌어서 옮기기도 가능 · 왼쪽 위 더미를 누르면 카드를 뽑아요</div>
+</div>
+<script>
+(() => {
+  const SUITS = ['♠', '♥', '♦', '♣'], RANKS = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  const red = (c) => c.s === 1 || c.s === 2;
+  const table = document.getElementById('table'), msg = document.getElementById('msg');
+  let drawN = +localStorage.getItem('sol-draw') || 1;
+  let G, history = [], t0 = 0, timer, won = false;
+  let L = {}; // 레이아웃
+
+  /* ---------- 게임 ---------- */
+  function newGame() {
+    const deck = [];
+    for (let s = 0; s < 4; s++) for (let r = 1; r <= 13; r++) deck.push({ s, r, up: false });
+    for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+    G = { stock: [], waste: [], found: [[], [], [], []], tab: [[], [], [], [], [], [], []], moves: 0 };
+    for (let i = 0; i < 7; i++) for (let j = 0; j <= i; j++) { const c = deck.pop(); c.up = j === i; G.tab[i].push(c); }
+    G.stock = deck;
+    history = []; won = false; t0 = 0; clearInterval(timer);
+    document.getElementById('time').textContent = '0:00';
+    msg.textContent = '';
+    document.querySelectorAll('[data-draw]').forEach((b) => b.classList.toggle('active', +b.dataset.draw === drawN));
+    const best = JSON.parse(localStorage.getItem('sol-best') || '{}')[drawN];
+    document.getElementById('bestEl').textContent = best ? `최고 ${fmt(best.time)} · ${best.moves}번` : '';
+    render();
+  }
+  const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const snap = () => { history.push(JSON.stringify(G)); if (history.length > 300) history.shift(); };
+  function startClock() {
+    if (t0) return;
+    t0 = Date.now();
+    timer = setInterval(() => { document.getElementById('time').textContent = fmt(Math.floor((Date.now() - t0) / 1000)); }, 500);
+  }
+
+  function drawStock() {
+    if (won) return;
+    if (!G.stock.length && !G.waste.length) return;
+    snap(); startClock();
+    if (!G.stock.length) { G.stock = G.waste.reverse().map((c) => ({ ...c, up: false })); G.waste = []; }
+    else for (let i = 0; i < drawN && G.stock.length; i++) { const c = G.stock.pop(); c.up = true; G.waste.push(c); }
+    G.moves++; render();
+  }
+
+  const canFound = (c, s) => c.s === s && G.found[s].length === c.r - 1;
+  function canTab(c, i) {
+    const p = G.tab[i];
+    if (!p.length) return c.r === 13;
+    const t = p[p.length - 1];
+    return t.up && red(t) !== red(c) && t.r === c.r + 1;
+  }
+
+  // src: { type: 'tab'|'waste'|'found', i, pos }
+  function cardsAt(src) {
+    if (src.type === 'tab') return G.tab[src.i].slice(src.pos);
+    if (src.type === 'waste') return G.waste.slice(-1);
+    return G.found[src.i].slice(-1);
+  }
+  function removeFrom(src, n) {
+    if (src.type === 'tab') { G.tab[src.i].splice(-n, n); const p = G.tab[src.i]; if (p.length && !p[p.length - 1].up) p[p.length - 1].up = true; }
+    else if (src.type === 'waste') G.waste.pop();
+    else G.found[src.i].pop();
+  }
+  function tryMove(src, dst) {
+    const cards = cardsAt(src);
+    if (!cards.length || !cards[0].up) return false;
+    if (dst.type === 'found') {
+      if (cards.length !== 1 || !canFound(cards[0], dst.i) || src.type === 'found') return false;
+    } else {
+      if (src.type === 'tab' && src.i === dst.i) return false;
+      if (!canTab(cards[0], dst.i)) return false;
+    }
+    snap(); startClock();
+    removeFrom(src, cards.length);
+    (dst.type === 'found' ? G.found[dst.i] : G.tab[dst.i]).push(...cards);
+    G.moves++;
+    return true;
+  }
+  function autoMove(src) {
+    const cards = cardsAt(src);
+    if (!cards.length) return false;
+    if (cards.length === 1 && src.type !== 'found' && tryMove(src, { type: 'found', i: cards[0].s })) return true;
+    // 빈 칸보다 카드가 있는 줄을 우선
+    const order = [...Array(7).keys()].sort((a, b) => (G.tab[a].length ? 0 : 1) - (G.tab[b].length ? 0 : 1));
+    for (const i of order) {
+      if (src.type === 'tab' && !G.tab[i].length && src.pos === 0) continue; // K를 빈 칸에서 빈 칸으로 옮기는 건 의미 없음
+      if (tryMove(src, { type: 'tab', i })) return true;
+    }
+    return false;
+  }
+
+  function checkWin() {
+    const done = G.found.every((f) => f.length === 13);
+    const autoOk = !done && !G.stock.length && !G.waste.length && G.tab.every((p) => p.every((c) => c.up));
+    document.getElementById('auto').hidden = !autoOk;
+    if (!done || won) return;
+    won = true; clearInterval(timer);
+    const time = Math.floor((Date.now() - t0) / 1000);
+    const best = JSON.parse(localStorage.getItem('sol-best') || '{}');
+    const prev = best[drawN];
+    const rec = !prev || time < prev.time;
+    if (rec) { best[drawN] = { time, moves: G.moves }; localStorage.setItem('sol-best', JSON.stringify(best)); }
+    msg.textContent = `🎉 완성! ${fmt(time)} · ${G.moves}번 이동${rec ? ' · 최고 기록!' : ''}`;
+  }
+
+  function autoComplete() {
+    const step = () => {
+      for (let s = 0; s < 4; s++) {
+        for (let i = 0; i < 7; i++) {
+          const p = G.tab[i];
+          if (p.length && canFound(p[p.length - 1], p[p.length - 1].s)) {
+            tryMove({ type: 'tab', i, pos: p.length - 1 }, { type: 'found', i: p[p.length - 1].s });
+            render(); setTimeout(step, 70); return;
+          }
+        }
+      }
+    };
+    step();
+  }
+
+  /* ---------- 레이아웃 & 그리기 ---------- */
+  function layout() {
+    const W = table.clientWidth;
+    const gap = Math.max(4, W * 0.015);
+    const cw = Math.min(96, (W - gap * 6) / 7), ch = cw * 1.42;
+    const x = (i) => i * (cw + gap) + (W - (cw * 7 + gap * 6)) / 2;
+    const y0 = ch + gap * 3;
+    const avail = Math.max(ch * 3, innerHeight - table.getBoundingClientRect().top - y0 - ch - 70);
+    L = { W, gap, cw, ch, x, y0, offs: [] };
+    for (let i = 0; i < 7; i++) {
+      const p = G.tab[i];
+      let down = ch * 0.12, up = ch * 0.28;
+      const need = p.reduce((s, c, k) => s + (k === p.length - 1 ? 0 : c.up ? up : down), 0);
+      if (need > avail) { const f = avail / need; down *= f; up *= f; }
+      L.offs[i] = { down, up };
+    }
+  }
+
+  function render(animate = true) {
+    layout();
+    const { cw, ch, x, y0 } = L;
+    let html = '';
+    const slot = (sx, sy, label) => `<div class="slot" style="left:${sx}px;top:${sy}px;width:${cw}px;height:${ch}px">${label}</div>`;
+    html += slot(x(0), 0, G.stock.length ? '' : '↻');
+    html += slot(x(1), 0, '');
+    for (let s = 0; s < 4; s++) html += slot(x(3 + s), 0, SUITS[s]);
+    for (let i = 0; i < 7; i++) html += slot(x(i), y0, '');
+    const items = [];
+    G.stock.forEach((c, k) => items.push({ c, x: x(0) + Math.min(k, 4) * 0.4, y: -Math.min(k, 4) * 0.4, loc: 'stock' }));
+    const wShow = drawN === 3 ? 3 : 1;
+    G.waste.forEach((c, k) => {
+      const fromTop = G.waste.length - 1 - k;
+      const fan = Math.max(0, wShow - 1 - fromTop);
+      items.push({ c, x: x(1) + (fromTop < wShow ? fan * cw * 0.28 : 0), y: 0, loc: k === G.waste.length - 1 ? 'waste' : 'waste-under' });
+    });
+    G.found.forEach((f, s) => f.forEach((c, k) => items.push({ c, x: x(3 + s), y: 0, loc: k === f.length - 1 ? `found:${s}` : 'found-under' })));
+    G.tab.forEach((p, i) => {
+      let y = y0;
+      p.forEach((c, k) => { items.push({ c, x: x(i), y, loc: `tab:${i}:${k}` }); y += c.up ? L.offs[i].up : L.offs[i].down; });
+    });
+    let maxY = y0 + ch;
+    items.forEach((it, z) => {
+      const c = it.c, id = c.s * 13 + c.r - 1;
+      maxY = Math.max(maxY, it.y + ch);
+      const style = `left:${it.x}px;top:${it.y}px;width:${cw}px;height:${ch}px;z-index:${z + 1};--f:${Math.max(11, cw * 0.24)}px`;
+      html += c.up
+        ? `<div class="card ${red(c) ? 'red' : 'black'}" data-id="${id}" data-loc="${it.loc}" style="${style}"><div class="rk">${RANKS[c.r]}<small>${SUITS[c.s]}</small></div><div class="big">${SUITS[c.s]}</div></div>`
+        : `<div class="card down" data-id="${id}" data-loc="${it.loc}" style="${style}"></div>`;
+    });
+    table.classList.toggle('anim', animate);
+    table.style.height = maxY + 'px';
+    table.innerHTML = html;
+    document.getElementById('moves').textContent = G.moves;
+    checkWin();
+  }
+
+  /* ---------- 입력 ---------- */
+  let drag = null;
+  const parseLoc = (loc) => {
+    if (loc === 'waste') return { type: 'waste' };
+    if (loc.startsWith('found:')) return { type: 'found', i: +loc.split(':')[1] };
+    if (loc.startsWith('tab:')) { const [, i, pos] = loc.split(':'); return { type: 'tab', i: +i, pos: +pos }; }
+    return null;
+  };
+  table.addEventListener('pointerdown', (e) => {
+    if (won) return;
+    const el = e.target.closest('.card');
+    const r = table.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    // 뽑기 더미 (빈 자리 포함)
+    if ((el && el.dataset.loc === 'stock') || (!el && px >= L.x(0) && px <= L.x(0) + L.cw && py <= L.ch)) { drawStock(); return; }
+    if (!el) return;
+    const src = parseLoc(el.dataset.loc);
+    if (!src) return;
+    const cards = cardsAt(src);
+    if (!cards.length || !cards[0].up) return;
+    const els = cards.map((c) => table.querySelector(`[data-id="${c.s * 13 + c.r - 1}"]`));
+    drag = { src, els, sx: e.clientX, sy: e.clientY, start: els.map((d) => [parseFloat(d.style.left), parseFloat(d.style.top)]), moved: false };
+    table.setPointerCapture(e.pointerId);
+  });
+  table.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    if (!drag.moved) { drag.moved = true; table.classList.remove('anim'); drag.els.forEach((d) => d.classList.add('drag')); }
+    drag.els.forEach((d, k) => { d.style.left = drag.start[k][0] + dx + 'px'; d.style.top = drag.start[k][1] + dy + 'px'; });
+  });
+  table.addEventListener('pointerup', (e) => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (!d.moved) { autoMove(d.src); render(); return; }
+    // 끌어온 카드의 중심이 놓인 곳
+    const r = table.getBoundingClientRect();
+    const cx = parseFloat(d.els[0].style.left) + L.cw / 2, cy = parseFloat(d.els[0].style.top) + L.ch / 2;
+    let dst = null;
+    for (let i = 0; i < 7; i++) {
+      if (cx >= L.x(i) - L.gap / 2 && cx <= L.x(i) + L.cw + L.gap / 2) {
+        if (cy < L.y0 - L.gap && i >= 3) dst = { type: 'found', i: i - 3 };
+        else if (cy >= L.y0 - L.ch / 2) dst = { type: 'tab', i };
+      }
+    }
+    if (dst && dst.type === 'found' && d.els.length === 1) {
+      const c = cardsAt(d.src)[0];
+      if (c) dst.i = c.s; // 어느 기초 칸에 놓아도 자기 무늬 칸으로
+    }
+    if (dst) tryMove(d.src, dst);
+    render();
+  });
+  table.addEventListener('pointercancel', () => { drag = null; render(); });
+
+  document.getElementById('undo').onclick = () => { if (!history.length || won) return; G = JSON.parse(history.pop()); render(); };
+  document.getElementById('newGame').onclick = () => { if (G.moves && !won && !confirm('새 게임을 시작할까요?')) return; newGame(); };
+  document.getElementById('auto').onclick = autoComplete;
+  document.querySelectorAll('[data-draw]').forEach((b) => b.onclick = () => {
+    if (+b.dataset.draw === drawN) return;
+    if (G.moves && !won && !confirm('뽑기 방식을 바꾸면 새 게임이 시작돼요. 계속할까요?')) return;
+    drawN = +b.dataset.draw; localStorage.setItem('sol-draw', drawN); newGame();
+  });
+  addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') document.getElementById('undo').click();
+    else if (e.code === 'Space') { e.preventDefault(); drawStock(); }
+  });
+  addEventListener('resize', () => render(false));
+  newGame();
+})();
+</script>
+</body>
+</html>
